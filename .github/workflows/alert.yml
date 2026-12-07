@@ -34,8 +34,8 @@ jobs:
       - name: Esegui controllo
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          SOGLIA_PCT: "0.2"     # distanza massima dalla SMA200 in % (modificabile)
-          SMA_TF: "h"           # "h" = SMA200 oraria, "d" = SMA200 giornaliera
+          SOGLIA_PCT: "0.5"     # distanza massima dalla SMA200 in % (modificabile)
+          SMA_TF: "d"           # "h" = SMA200 oraria, "d" = SMA200 giornaliera
         run: |
           if [ "${{ github.event.inputs.test }}" = "true" ]; then
             python alert.py --test
