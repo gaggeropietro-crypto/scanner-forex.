@@ -1,0 +1,44 @@
+name: Alert SMA200
+
+on:
+  schedule:
+    - cron: "*/15 * * * 1-5"   # ogni 15 minuti, dal lunedi al venerdi (orario UTC)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Invia solo una notifica di prova"
+        type: boolean
+        default: false
+
+jobs:
+  controlla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-alert.txt
+
+      - run: pip install -r requirements-alert.txt
+
+      # memorizza quali coppie sono gia' state segnalate, per non ripetere gli avvisi
+      - uses: actions/cache@v4
+        with:
+          path: state.json
+          key: stato-${{ github.run_id }}
+          restore-keys: stato-
+
+      - name: Esegui controllo
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SOGLIA_PCT: "0.2"     # distanza massima dalla SMA200 in % (modificabile)
+          SMA_TF: "h"           # "h" = SMA200 oraria, "d" = SMA200 giornaliera
+        run: |
+          if [ "${{ github.event.inputs.test }}" = "true" ]; then
+            python alert.py --test
+          else
+            python alert.py
+          fi
