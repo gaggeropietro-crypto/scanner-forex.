@@ -32,18 +32,29 @@ def scarica(coppia, periodo, intervallo):
     return df
 
 
-def _coppia(c):
+def _scarica_sicuro(coppia, periodo, intervallo):
     try:
-        return c, scarica(c, "2y", "1d"), scarica(c, "60d", "1h")
+        return scarica(coppia, periodo, intervallo)
     except Exception:
-        return c, pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame()
+
+
+def _coppia(c):
+    return c, _scarica_sicuro(c, "2y", "1d"), _scarica_sicuro(c, "60d", "1h")
 
 
 def scarica_tutto(coppie=DA_ANALIZZARE, workers=5):
-    """Scarica daily (2 anni) e orario (60 giorni) per tutte le coppie, in parallelo."""
+    """Scarica daily (2 anni) e orario (60 giorni) per tutte le coppie, in parallelo.
+    I download falliti (es. 'database is locked') vengono ripetuti uno alla volta."""
     with ThreadPoolExecutor(max_workers=workers) as ex:
         risultati = list(ex.map(_coppia, coppie))
-    return {c: {"d": d, "h": h} for c, d, h in risultati}
+    dati = {c: {"d": d, "h": h} for c, d, h in risultati}
+    for c in coppie:
+        if dati[c]["d"].empty:
+            dati[c]["d"] = _scarica_sicuro(c, "2y", "1d")
+        if dati[c]["h"].empty:
+            dati[c]["h"] = _scarica_sicuro(c, "60d", "1h")
+    return dati
 
 
 def stato_sma(close):
