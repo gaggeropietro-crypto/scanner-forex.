@@ -59,7 +59,7 @@ def serie_grafico(df, n):
 
 def costruisci_grafico(lungo):
     colori = alt.Scale(domain=["Prezzo", "SMA50", "SMA100", "SMA200"],
-                       range=["#444444", "#1f77b4", "#ff7f0e", "#d62728"])
+                       range=["#444444", "#d62728", "#f2c200", "#2ca02c"])
     return (alt.Chart(lungo).mark_line()
             .encode(x=alt.X("Data:T", title=None),
                     y=alt.Y("Valore:Q", scale=alt.Scale(zero=False), title=None),
@@ -157,7 +157,7 @@ with tab4:
                "puoi allargare le soglie (ADX minimo, finestra RSI, calo/aumento dei volumi).")
 
 with tab5:
-    st.write("Grafico **giornaliero** e **orario** con le medie mobili 50, 100 e 200. "
+    st.write("Grafico **orario** e **giornaliero** con le medie mobili 50 (rossa), 100 (gialla) e 200 (verde). "
              "Le coppie evidenziate nelle altre schede sono in cima all'elenco, segnate con ⭐.")
     evidenziate = sorted({r["Coppia"] for L in (pb, rb, lu, co, vu, vd) for r in L})
     altre = [c for c in sc.DA_ANALIZZARE if c not in evidenziate]
@@ -168,8 +168,8 @@ with tab5:
     n_h = c2.slider("Candele visibili (orario)", 100, 800, 300)
     v = dati[scelta]
     st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
-    grafico(v["d"], n_d, f"{scelta} · giornaliero")
     grafico(v["h"], n_h, f"{scelta} · orario")
+    grafico(v["d"], n_d, f"{scelta} · giornaliero")
 
 st.caption("Strumento informativo: non è una raccomandazione di investimento. "
            "Dati Yahoo Finance, possibili ritardi o lacune.")
