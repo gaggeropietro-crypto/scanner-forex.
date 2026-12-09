@@ -3,7 +3,7 @@ import time
 import pandas as pd
 import streamlit as st
 
-import scanner as sc
+import analisi as sc
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
 st.title("📈 Scanner Forex")

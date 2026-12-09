@@ -6,7 +6,7 @@ import sys
 
 import requests
 
-import scanner as sc
+import analisi as sc
 
 TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
 SOGLIA_PCT = float(os.environ.get("SOGLIA_PCT", "0.2"))   # distanza massima dalla SMA200, in %
