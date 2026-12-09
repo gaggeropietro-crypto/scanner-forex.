@@ -27,15 +27,12 @@ with col1:
                + " (UTC del server). Cache di 15 minuti.")
 
 
-def tabella(titolo, righe, ordina, per_abs=False):
+def tabella(titolo, righe):
     st.subheader(f"{titolo} ({len(righe)})")
     if not righe:
         st.info("Nessuna coppia soddisfa le condizioni.")
         return
-    df = pd.DataFrame(righe)
-    key = (lambda s: s.abs()) if per_abs else None
-    df = df.sort_values(ordina, key=key, ascending=False).reset_index(drop=True)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(righe), use_container_width=True, hide_index=True)
 
 
 def errori_box(errori):
@@ -44,19 +41,22 @@ def errori_box(errori):
             st.write(", ".join(sorted(set(errori))))
 
 
-tab1, tab2 = st.tabs(["Daily vs Orario", "ADX + RSI"])
+NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "
+               "(candele orarie, circa 24 al giorno; \"≥\" = almeno quanto lo storico disponibile).")
+
+tab1, tab2, tab3, tab4 = st.tabs(["Daily vs Orario", "ADX + RSI", "Volumi", "ADX + Volumi"])
 
 with tab1:
     st.write("Trend **daily** (SMA 50/100/200) in contrasto con il trend **orario**.")
+    st.caption(NOTA_ORDINE)
     pb, rb, err = sc.scan_trend(dati)
-    tabella("Daily rialzista / orario ribassista (possibile pullback)", pb,
-            "Dist. 50-200 D1 %", per_abs=True)
-    tabella("Daily ribassista / orario rialzista (possibile rimbalzo)", rb,
-            "Dist. 50-200 D1 %", per_abs=True)
+    tabella("Daily rialzista / orario ribassista (possibile pullback)", pb)
+    tabella("Daily ribassista / orario rialzista (possibile rimbalzo)", rb)
     errori_box(err)
 
 with tab2:
     st.write("Trend **daily** + forza del trend (ADX) e rientro dell'RSI sull'orario.")
+    st.caption(NOTA_ORDINE)
     with st.expander("⚙️ Parametri", expanded=False):
         adx_min = st.slider("ADX minimo (orario)", 5, 50, 25)
         rsi_bassa = st.slider("RSI soglia bassa (pullback rialzista)", 10, 50, 40)
@@ -67,11 +67,43 @@ with tab2:
         adx_per = c2.number_input("Periodo ADX", 2, 50, 14)
     lu, co, err = sc.scan_adx_rsi(dati, adx_min, int(rsi_per), int(adx_per),
                                   rsi_bassa, rsi_alta, finestra)
-    tabella("Candidati rialzisti (daily UP + ADX alto + RSI rientrato dal basso)",
-            lu, "ADX H1")
-    tabella("Candidati ribassisti (daily DOWN + ADX alto + RSI rientrato dall'alto)",
-            co, "ADX H1")
+    tabella("Candidati rialzisti (daily UP + ADX alto + RSI rientrato dal basso)", lu)
+    tabella("Candidati ribassisti (daily DOWN + ADX alto + RSI rientrato dall'alto)", co)
     errori_box(err)
+
+with tab3:
+    st.write("Trend **daily** con **volumi orari**: daily rialzista con volumi in calo, "
+             "daily ribassista con volumi in aumento.")
+    st.caption("Si confronta la media delle candele orarie più recenti con quella del periodo "
+               "precedente. " + NOTA_ORDINE)
+    with st.expander("⚙️ Parametri", expanded=False):
+        c1, c2 = st.columns(2)
+        fin_rec = c1.number_input("Candele recenti (24 = 1 giorno)", 6, 120, 24, step=6)
+        fin_rif = c2.number_input("Candele di confronto precedenti (120 = 5 giorni)", 24, 480, 120, step=24)
+        calo = st.slider("Calo minimo dei volumi (%)", 5, 70, 20)
+        aumento = st.slider("Aumento minimo dei volumi (%)", 5, 200, 20)
+    vu, vd, err, stima = sc.scan_volumi(dati, int(fin_rec), int(fin_rif), calo, aumento)
+    if stima:
+        st.warning("Yahoo Finance non fornisce volumi reali per il forex (sono sempre zero). "
+                   "Dove manca il volume uso come **stima** l'ampiezza delle candele orarie "
+                   "(High−Low): è correlata all'attività di mercato ma non è un volume vero. "
+                   "La colonna \"Fonte\" indica cosa è stato usato.")
+    tabella("Daily rialzista con volumi orari in calo", vu)
+    tabella("Daily ribassista con volumi orari in aumento", vd)
+    errori_box(err)
+
+with tab4:
+    st.write("Coppie presenti **sia** nell'analisi ADX + RSI **sia** in quella dei Volumi, "
+             "con la stessa direzione del trend daily.")
+    st.caption("Usa i parametri impostati nelle schede \"ADX + RSI\" e \"Volumi\". "
+               "La durata è il tempo in cui valgono entrambe le condizioni. " + NOTA_ORDINE)
+    if stima:
+        st.warning("Volumi stimati con l'ampiezza delle candele (High−Low), non volumi reali: "
+                   "vedi la scheda \"Volumi\".")
+    tabella("Rialzisti: daily UP + ADX + RSI + volumi in calo", sc.scan_incrocio(lu, vu))
+    tabella("Ribassisti: daily DOWN + ADX + RSI + volumi in aumento", sc.scan_incrocio(co, vd))
+    st.caption("Se l'elenco è vuoto, nessuna coppia soddisfa entrambe le analisi in questo momento: "
+               "puoi allargare le soglie (ADX minimo, finestra RSI, calo/aumento dei volumi).")
 
 st.caption("Strumento informativo: non è una raccomandazione di investimento. "
            "Dati Yahoo Finance, possibili ritardi o lacune.")
