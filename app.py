@@ -1,5 +1,6 @@
 import time
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -41,10 +42,60 @@ def errori_box(errori):
             st.write(", ".join(sorted(set(errori))))
 
 
+def serie_grafico(df, n):
+    """Prezzo + SMA 50/100/200 (calcolate su tutto lo storico), ultime n candele, formato lungo."""
+    close = df["Close"]
+    out = pd.DataFrame({"Prezzo": close,
+                        "SMA50": close.rolling(50).mean(),
+                        "SMA100": close.rolling(100).mean(),
+                        "SMA200": close.rolling(200).mean()}).iloc[-n:]
+    idx = pd.DatetimeIndex(out.index)
+    if idx.tz is not None:
+        idx = idx.tz_localize(None)
+    out.index = idx
+    out.index.name = "Data"
+    return out.reset_index().melt("Data", var_name="Serie", value_name="Valore").dropna()
+
+
+def costruisci_grafico(lungo):
+    colori = alt.Scale(domain=["Prezzo", "SMA50", "SMA100", "SMA200"],
+                       range=["#444444", "#1f77b4", "#ff7f0e", "#d62728"])
+    return (alt.Chart(lungo).mark_line()
+            .encode(x=alt.X("Data:T", title=None),
+                    y=alt.Y("Valore:Q", scale=alt.Scale(zero=False), title=None),
+                    color=alt.Color("Serie:N", scale=colori,
+                                    legend=alt.Legend(orient="bottom", title=None)),
+                    tooltip=["Data:T", "Serie:N", alt.Tooltip("Valore:Q", format=".5f")])
+            .properties(height=320))
+
+
+def grafico(df, n, titolo):
+    st.subheader(titolo)
+    if df.empty or len(df) < 20:
+        st.info("Dati non disponibili per questa coppia.")
+        return
+    st.altair_chart(costruisci_grafico(serie_grafico(df, n)), use_container_width=True)
+
+
+def riepilogo(v):
+    righe = []
+    for nome, df in (("Giornaliero (D1)", v["d"]), ("Orario (H1)", v["h"])):
+        st_sma = sc.stato_sma(df["Close"]) if not df.empty else None
+        if st_sma is None:
+            righe.append({"Timeframe": nome, "Stato": "dati insufficienti"})
+            continue
+        ultimo = float(df["Close"].iloc[-1])
+        righe.append({"Timeframe": nome, "Stato": st_sma[0], "Chiusura": round(ultimo, 5),
+                      "SMA50": round(st_sma[1], 5), "SMA100": round(st_sma[2], 5),
+                      "SMA200": round(st_sma[3], 5),
+                      "Dist. da SMA200 %": round((ultimo / st_sma[3] - 1) * 100, 2)})
+    return pd.DataFrame(righe)
+
+
 NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "
                "(candele orarie, circa 24 al giorno; \"≥\" = almeno quanto lo storico disponibile).")
 
-tab1, tab2, tab3, tab4 = st.tabs(["Daily vs Orario", "ADX + RSI", "Volumi", "ADX + Volumi"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["Daily vs Orario", "ADX + RSI", "Volumi", "ADX + Volumi", "Grafici"])
 
 with tab1:
     st.write("Trend **daily** (SMA 50/100/200) in contrasto con il trend **orario**.")
@@ -104,6 +155,21 @@ with tab4:
     tabella("Ribassisti: daily DOWN + ADX + RSI + volumi in aumento", sc.scan_incrocio(co, vd))
     st.caption("Se l'elenco è vuoto, nessuna coppia soddisfa entrambe le analisi in questo momento: "
                "puoi allargare le soglie (ADX minimo, finestra RSI, calo/aumento dei volumi).")
+
+with tab5:
+    st.write("Grafico **giornaliero** e **orario** con le medie mobili 50, 100 e 200. "
+             "Le coppie evidenziate nelle altre schede sono in cima all'elenco, segnate con ⭐.")
+    evidenziate = sorted({r["Coppia"] for L in (pb, rb, lu, co, vu, vd) for r in L})
+    altre = [c for c in sc.DA_ANALIZZARE if c not in evidenziate]
+    scelta = st.selectbox("Coppia", evidenziate + altre,
+                          format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
+    c1, c2 = st.columns(2)
+    n_d = c1.slider("Giorni visibili (daily)", 60, 400, 250)
+    n_h = c2.slider("Candele visibili (orario)", 100, 800, 300)
+    v = dati[scelta]
+    st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
+    grafico(v["d"], n_d, f"{scelta} · giornaliero")
+    grafico(v["h"], n_h, f"{scelta} · orario")
 
 st.caption("Strumento informativo: non è una raccomandazione di investimento. "
            "Dati Yahoo Finance, possibili ritardi o lacune.")
