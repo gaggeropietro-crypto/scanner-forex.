@@ -75,30 +75,48 @@ def serie_medie(df, n):
     return out.reset_index().melt("Data", var_name="Serie", value_name="Valore").dropna()
 
 
-def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170):
+COLORI_SMA = {"SMA50": "#d62728", "SMA100": "#f2c200", "SMA200": "#2ca02c"}
+
+
+def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170, livelli=None, solo_prezzi=False):
+    """livelli: {"SMA50": valore, "SMA100": valore, "SMA200": valore} = SMA giornaliere,
+    disegnate come linee orizzontali tratteggiate. solo_prezzi: la scala segue solo le candele
+    e le linee fuori scala vengono nascoste."""
     larghezza = max(1.5, min(10, 400 / max(len(candele), 1)))
     x = alt.X("Data:T", title=None, axis=alt.Axis(labelFontSize=10, tickCount=5))
-    scala = alt.Scale(zero=False)
+    if solo_prezzi:
+        basso, alto = float(candele["Low"].min()), float(candele["High"].max())
+        margine = (alto - basso) * 0.08 or alto * 0.001
+        scala = alt.Scale(domain=[basso - margine, alto + margine], zero=False)
+    else:
+        scala = alt.Scale(zero=False)
     asse_y = alt.Axis(labelFontSize=10, tickCount=4)
     tip = ["Data:T", alt.Tooltip("Open:Q", format=".5f"), alt.Tooltip("High:Q", format=".5f"),
            alt.Tooltip("Low:Q", format=".5f"), alt.Tooltip("Close:Q", format=".5f")]
     base = alt.Chart(candele).encode(x=x, tooltip=tip)
-    stoppino = base.mark_rule(color="#333333").encode(
+    stoppino = base.mark_rule(color="#333333", clip=solo_prezzi).encode(
         y=alt.Y("Low:Q", scale=scala, title=None, axis=asse_y), y2="High:Q")
     # candela rialzista = corpo verde chiaro, ribassista = corpo rosso chiaro (contorno scuro per entrambe)
-    corpo = base.mark_bar(size=larghezza, stroke="#333333", strokeWidth=0.6).encode(
+    corpo = base.mark_bar(size=larghezza, stroke="#333333", strokeWidth=0.6, clip=solo_prezzi).encode(
         y=alt.Y("Open:Q", scale=scala, title=None, axis=asse_y), y2="Close:Q",
         fill=alt.condition("datum.Open <= datum.Close", alt.value("#66bb6a"), alt.value("#ef5350")))
-    colori = alt.Scale(domain=["SMA50", "SMA100", "SMA200"], range=["#d62728", "#f2c200", "#2ca02c"])
-    linee = alt.Chart(medie).mark_line().encode(
+    colori = alt.Scale(domain=["SMA50", "SMA100", "SMA200"], range=list(COLORI_SMA.values()))
+    linee = alt.Chart(medie).mark_line(clip=solo_prezzi).encode(
         x=x, y=alt.Y("Valore:Q", scale=scala, title=None, axis=asse_y),
         color=alt.Color("Serie:N", scale=colori, legend=None))
-    return alt.layer(stoppino, corpo, linee).properties(
+    strati = [stoppino, corpo, linee]
+    for nome, valore in (livelli or {}).items():
+        dl = pd.DataFrame({"Livello": [f"{nome} giornaliera"], "Valore": [float(valore)]})
+        strati.append(alt.Chart(dl).mark_rule(color=COLORI_SMA[nome], strokeDash=[6, 4],
+                                              strokeWidth=1.5, clip=solo_prezzi).encode(
+            y=alt.Y("Valore:Q", scale=scala, title=None, axis=asse_y),
+            tooltip=["Livello:N", alt.Tooltip("Valore:Q", format=".5f")]))
+    return alt.layer(*strati).properties(
         height=altezza, background=sfondo,
         title=alt.TitleParams(text=titolo, fontSize=13, anchor="start"))
 
 
-def grafico(df, n, titolo, sfondo, altezza=170):
+def grafico(df, n, titolo, sfondo, altezza=170, livelli=None, solo_prezzi=False):
     if df.empty or len(df) < 20:
         st.info(f"{titolo}: dati non disponibili.")
         return
@@ -107,7 +125,8 @@ def grafico(df, n, titolo, sfondo, altezza=170):
                    "poi premi \"Aggiorna dati\" (o riavvia l'app).")
         return
     try:
-        st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo, titolo, altezza),
+        st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo,
+                                           titolo, altezza, livelli, solo_prezzi),
                         use_container_width=True)
     except Exception as e:
         st.error(f"Impossibile disegnare il grafico: {e}")
@@ -145,11 +164,13 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
 
     with c_det:
         st.write(f"Grafici a candele, **orario** e **giornaliero**, delle coppie con trend daily {nome} "
-                 "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde.")
+                 "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde. Nel grafico orario le linee tratteggiate sono le medie del timeframe giornaliero.")
         altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
         n_d = st.slider("Giorni visibili (daily)", 60, 400, 120, key=f"nd_{chiave}")
         n_h = st.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
         altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 170, key=f"alt_{chiave}")
+        solo_prezzi = st.checkbox("Scala sui soli prezzi orari (nasconde le SMA giornaliere fuori scala)",
+                                  key=f"solo_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
@@ -178,9 +199,13 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
 
     v = dati[scelta]
     with c_graf:
-        grafico(v["h"], n_h, f"{scelta} · orario", sfondo, altezza)
+        sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
+        livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
+                   if sma_d is not None else None)
+        grafico(v["h"], n_h, f"{scelta} · orario", sfondo, altezza, livelli, solo_prezzi)
         grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo, altezza)
-        st.caption("Medie mobili: 🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200")
+        st.caption("🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200. Linee continue: medie del grafico; "
+                   "tratteggiate (solo nell'orario): medie giornaliere.")
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
 
