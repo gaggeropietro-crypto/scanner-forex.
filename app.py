@@ -12,6 +12,7 @@ st.title("📈 Scanner Forex")
 
 @st.cache_data(ttl=900, show_spinner=False)
 def carica_dati():
+    """Scarica tutti i dati (OHLC) una volta ogni 15 minuti."""
     return sc.scarica_tutto(), time.time()
 
 
@@ -42,39 +43,65 @@ def errori_box(errori):
             st.write(", ".join(sorted(set(errori))))
 
 
-def serie_grafico(df, n):
-    """Prezzo + SMA 50/100/200 (calcolate su tutto lo storico), ultime n candele, formato lungo."""
-    close = df["Close"]
-    out = pd.DataFrame({"Prezzo": close,
-                        "SMA50": close.rolling(50).mean(),
-                        "SMA100": close.rolling(100).mean(),
-                        "SMA200": close.rolling(200).mean()}).iloc[-n:]
-    idx = pd.DatetimeIndex(out.index)
+def _senza_tz(indice, nome="Data"):
+    idx = pd.DatetimeIndex(indice)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
-    out.index = idx
-    out.index.name = "Data"
+    idx.name = nome
+    return idx
+
+
+def serie_candele(df, n):
+    """Ultime n candele (Open, High, Low, Close) con la data come colonna."""
+    out = df[["Open", "High", "Low", "Close"]].iloc[-n:].copy()
+    out.index = _senza_tz(out.index)
+    return out.reset_index()
+
+
+def serie_medie(df, n):
+    """SMA 50/100/200 (calcolate su tutto lo storico), ultime n candele, formato lungo."""
+    close = df["Close"]
+    out = pd.DataFrame({"SMA50": close.rolling(50).mean(),
+                        "SMA100": close.rolling(100).mean(),
+                        "SMA200": close.rolling(200).mean()}).iloc[-n:]
+    out.index = _senza_tz(out.index)
     return out.reset_index().melt("Data", var_name="Serie", value_name="Valore").dropna()
 
 
-def costruisci_grafico(lungo):
-    colori = alt.Scale(domain=["Prezzo", "SMA50", "SMA100", "SMA200"],
-                       range=["#444444", "#d62728", "#f2c200", "#2ca02c"])
-    return (alt.Chart(lungo).mark_line()
-            .encode(x=alt.X("Data:T", title=None),
-                    y=alt.Y("Valore:Q", scale=alt.Scale(zero=False), title=None),
-                    color=alt.Color("Serie:N", scale=colori,
-                                    legend=alt.Legend(orient="bottom", title=None)),
-                    tooltip=["Data:T", "Serie:N", alt.Tooltip("Valore:Q", format=".5f")])
-            .properties(height=320))
+def costruisci_grafico(candele, medie, sfondo):
+    larghezza = max(1.5, min(10, 400 / max(len(candele), 1)))
+    x = alt.X("Data:T", title=None)
+    scala = alt.Scale(zero=False)
+    tip = ["Data:T", alt.Tooltip("Open:Q", format=".5f"), alt.Tooltip("High:Q", format=".5f"),
+           alt.Tooltip("Low:Q", format=".5f"), alt.Tooltip("Close:Q", format=".5f")]
+    base = alt.Chart(candele).encode(x=x, tooltip=tip)
+    stoppino = base.mark_rule(color="#333333").encode(
+        y=alt.Y("Low:Q", scale=scala, title=None), y2="High:Q")
+    # candela rialzista = corpo verde chiaro, ribassista = corpo rosso chiaro (contorno scuro per entrambe)
+    corpo = base.mark_bar(size=larghezza, stroke="#333333", strokeWidth=0.6).encode(
+        y=alt.Y("Open:Q", scale=scala, title=None), y2="Close:Q",
+        fill=alt.condition("datum.Open <= datum.Close", alt.value("#66bb6a"), alt.value("#ef5350")))
+    colori = alt.Scale(domain=["SMA50", "SMA100", "SMA200"], range=["#d62728", "#f2c200", "#2ca02c"])
+    linee = alt.Chart(medie).mark_line().encode(
+        x=x, y=alt.Y("Valore:Q", scale=scala, title=None),
+        color=alt.Color("Serie:N", scale=colori, legend=alt.Legend(orient="bottom", title=None)))
+    return alt.layer(stoppino, corpo, linee).properties(height=340, background=sfondo)
 
 
-def grafico(df, n, titolo):
+def grafico(df, n, titolo, sfondo):
     st.subheader(titolo)
     if df.empty or len(df) < 20:
         st.info("Dati non disponibili per questa coppia.")
         return
-    st.altair_chart(costruisci_grafico(serie_grafico(df, n)), use_container_width=True)
+    if "Open" not in df.columns:
+        st.warning("Per le candele serve la versione aggiornata di analisi.py: caricala su GitHub, "
+                   "poi premi \"Aggiorna dati\" (o riavvia l'app).")
+        return
+    try:
+        st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo),
+                        use_container_width=True)
+    except Exception as e:
+        st.error(f"Impossibile disegnare il grafico: {e}")
 
 
 def riepilogo(v):
@@ -92,10 +119,39 @@ def riepilogo(v):
     return pd.DataFrame(righe)
 
 
+def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
+    stato = "UP" if rialzista else "DOWN"
+    nome = "rialzista" if rialzista else "ribassista"
+    st.write(f"Grafici a candele, **orario** e **giornaliero**, delle coppie con trend daily {nome} "
+             "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde.")
+    altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
+    opzioni = list(evidenziate)
+    if altre:
+        for c in sc.DA_ANALIZZARE:
+            d = dati[c]["d"]
+            s_sma = sc.stato_sma(d["Close"]) if not d.empty else None
+            if c not in evidenziate and s_sma is not None and s_sma[0] == stato:
+                opzioni.append(c)
+    if not opzioni:
+        st.info(f"Nessuna coppia {nome} evidenziata in questo momento. "
+                "Spunta la casella sopra per vedere le altre coppie.")
+        return
+    scelta = st.selectbox("Coppia", opzioni, key=f"sel_{chiave}",
+                          format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
+    c1, c2 = st.columns(2)
+    n_d = c1.slider("Giorni visibili (daily)", 60, 400, 120, key=f"nd_{chiave}")
+    n_h = c2.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
+    v = dati[scelta]
+    st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
+    grafico(v["h"], n_h, f"{scelta} · orario", sfondo)
+    grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo)
+
+
 NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "
                "(candele orarie, circa 24 al giorno; \"≥\" = almeno quanto lo storico disponibile).")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["Daily vs Orario", "ADX + RSI", "Volumi", "ADX + Volumi", "Grafici"])
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    ["Daily vs Orario", "ADX + RSI", "Volumi", "ADX + Volumi", "Grafici rialzisti", "Grafici ribassisti"])
 
 with tab1:
     st.write("Trend **daily** (SMA 50/100/200) in contrasto con il trend **orario**.")
@@ -156,20 +212,14 @@ with tab4:
     st.caption("Se l'elenco è vuoto, nessuna coppia soddisfa entrambe le analisi in questo momento: "
                "puoi allargare le soglie (ADX minimo, finestra RSI, calo/aumento dei volumi).")
 
+evid_su = sorted({r["Coppia"] for L in (pb, lu, vu) for r in L})
+evid_giu = sorted({r["Coppia"] for L in (rb, co, vd) for r in L})
+
 with tab5:
-    st.write("Grafico **orario** e **giornaliero** con le medie mobili 50 (rossa), 100 (gialla) e 200 (verde). "
-             "Le coppie evidenziate nelle altre schede sono in cima all'elenco, segnate con ⭐.")
-    evidenziate = sorted({r["Coppia"] for L in (pb, rb, lu, co, vu, vd) for r in L})
-    altre = [c for c in sc.DA_ANALIZZARE if c not in evidenziate]
-    scelta = st.selectbox("Coppia", evidenziate + altre,
-                          format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
-    c1, c2 = st.columns(2)
-    n_d = c1.slider("Giorni visibili (daily)", 60, 400, 250)
-    n_h = c2.slider("Candele visibili (orario)", 100, 800, 300)
-    v = dati[scelta]
-    st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
-    grafico(v["h"], n_h, f"{scelta} · orario")
-    grafico(v["d"], n_d, f"{scelta} · giornaliero")
+    scheda_grafici("su", True, evid_su, "#e9f6e9")
+
+with tab6:
+    scheda_grafici("giu", False, evid_giu, "#fbe9e9")
 
 st.caption("Strumento informativo: non è una raccomandazione di investimento. "
            "Dati Yahoo Finance, possibili ritardi o lacune.")

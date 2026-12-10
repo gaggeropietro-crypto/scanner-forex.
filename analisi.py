@@ -27,10 +27,13 @@ def scarica(coppia, periodo, intervallo):
         df.columns = df.columns.get_level_values(0)
     if "Volume" not in df.columns:
         df["Volume"] = 0.0
-    df = df[["High", "Low", "Close", "Volume"]].dropna(subset=["High", "Low", "Close"])
+    if "Open" not in df.columns:
+        df["Open"] = df["Close"]
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["High", "Low", "Close"])
+    df["Open"] = df["Open"].fillna(df["Close"])
     df["Volume"] = df["Volume"].fillna(0.0)
     if inversa:
-        df = pd.DataFrame({"High": 1 / df["Low"], "Low": 1 / df["High"],
+        df = pd.DataFrame({"Open": 1 / df["Open"], "High": 1 / df["Low"], "Low": 1 / df["High"],
                            "Close": 1 / df["Close"], "Volume": df["Volume"]})
     return df
 
