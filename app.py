@@ -8,6 +8,13 @@ import analisi as sc
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
 st.title("📈 Scanner Forex")
+st.markdown("""
+<style>
+/* su telefono tiene le colonne sulla stessa riga invece di impilarle */
+div[data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
+div[data-testid="stHorizontalBlock"] > div { min-width: 0 !important; }
+</style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -68,37 +75,39 @@ def serie_medie(df, n):
     return out.reset_index().melt("Data", var_name="Serie", value_name="Valore").dropna()
 
 
-def costruisci_grafico(candele, medie, sfondo):
+def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170):
     larghezza = max(1.5, min(10, 400 / max(len(candele), 1)))
-    x = alt.X("Data:T", title=None)
+    x = alt.X("Data:T", title=None, axis=alt.Axis(labelFontSize=10, tickCount=5))
     scala = alt.Scale(zero=False)
+    asse_y = alt.Axis(labelFontSize=10, tickCount=4)
     tip = ["Data:T", alt.Tooltip("Open:Q", format=".5f"), alt.Tooltip("High:Q", format=".5f"),
            alt.Tooltip("Low:Q", format=".5f"), alt.Tooltip("Close:Q", format=".5f")]
     base = alt.Chart(candele).encode(x=x, tooltip=tip)
     stoppino = base.mark_rule(color="#333333").encode(
-        y=alt.Y("Low:Q", scale=scala, title=None), y2="High:Q")
+        y=alt.Y("Low:Q", scale=scala, title=None, axis=asse_y), y2="High:Q")
     # candela rialzista = corpo verde chiaro, ribassista = corpo rosso chiaro (contorno scuro per entrambe)
     corpo = base.mark_bar(size=larghezza, stroke="#333333", strokeWidth=0.6).encode(
-        y=alt.Y("Open:Q", scale=scala, title=None), y2="Close:Q",
+        y=alt.Y("Open:Q", scale=scala, title=None, axis=asse_y), y2="Close:Q",
         fill=alt.condition("datum.Open <= datum.Close", alt.value("#66bb6a"), alt.value("#ef5350")))
     colori = alt.Scale(domain=["SMA50", "SMA100", "SMA200"], range=["#d62728", "#f2c200", "#2ca02c"])
     linee = alt.Chart(medie).mark_line().encode(
-        x=x, y=alt.Y("Valore:Q", scale=scala, title=None),
-        color=alt.Color("Serie:N", scale=colori, legend=alt.Legend(orient="bottom", title=None)))
-    return alt.layer(stoppino, corpo, linee).properties(height=340, background=sfondo)
+        x=x, y=alt.Y("Valore:Q", scale=scala, title=None, axis=asse_y),
+        color=alt.Color("Serie:N", scale=colori, legend=None))
+    return alt.layer(stoppino, corpo, linee).properties(
+        height=altezza, background=sfondo,
+        title=alt.TitleParams(text=titolo, fontSize=13, anchor="start"))
 
 
-def grafico(df, n, titolo, sfondo):
-    st.subheader(titolo)
+def grafico(df, n, titolo, sfondo, altezza=170):
     if df.empty or len(df) < 20:
-        st.info("Dati non disponibili per questa coppia.")
+        st.info(f"{titolo}: dati non disponibili.")
         return
     if "Open" not in df.columns:
         st.warning("Per le candele serve la versione aggiornata di analisi.py: caricala su GitHub, "
                    "poi premi \"Aggiorna dati\" (o riavvia l'app).")
         return
     try:
-        st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo),
+        st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo, titolo, altezza),
                         use_container_width=True)
     except Exception as e:
         st.error(f"Impossibile disegnare il grafico: {e}")
@@ -119,12 +128,29 @@ def riepilogo(v):
     return pd.DataFrame(righe)
 
 
+def _sposta(chiave, passo, opzioni):
+    k = f"sel_{chiave}"
+    corrente = st.session_state.get(k)
+    pos = opzioni.index(corrente) if corrente in opzioni else 0
+    st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
+
+
 def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
     stato = "UP" if rialzista else "DOWN"
     nome = "rialzista" if rialzista else "ribassista"
-    st.write(f"Grafici a candele, **orario** e **giornaliero**, delle coppie con trend daily {nome} "
-             "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde.")
-    altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
+    # ordine a schermo: selettore, grafici, dettagli (le impostazioni sono lette prima, in basso)
+    c_sel = st.container()
+    c_graf = st.container()
+    c_det = st.expander("⚙️ Dettagli e impostazioni")
+
+    with c_det:
+        st.write(f"Grafici a candele, **orario** e **giornaliero**, delle coppie con trend daily {nome} "
+                 "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde.")
+        altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
+        n_d = st.slider("Giorni visibili (daily)", 60, 400, 120, key=f"nd_{chiave}")
+        n_h = st.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
+        altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 170, key=f"alt_{chiave}")
+
     opzioni = list(evidenziate)
     if altre:
         for c in sc.DA_ANALIZZARE:
@@ -133,18 +159,30 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
             if c not in evidenziate and s_sma is not None and s_sma[0] == stato:
                 opzioni.append(c)
     if not opzioni:
-        st.info(f"Nessuna coppia {nome} evidenziata in questo momento. "
-                "Spunta la casella sopra per vedere le altre coppie.")
+        with c_sel:
+            st.info(f"Nessuna coppia {nome} evidenziata in questo momento. "
+                    "Apri \"Dettagli e impostazioni\" e spunta la casella per vedere le altre coppie.")
         return
-    scelta = st.selectbox("Coppia", opzioni, key=f"sel_{chiave}",
-                          format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
-    c1, c2 = st.columns(2)
-    n_d = c1.slider("Giorni visibili (daily)", 60, 400, 120, key=f"nd_{chiave}")
-    n_h = c2.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
+
+    k = f"sel_{chiave}"
+    if st.session_state.get(k) not in opzioni:
+        st.session_state[k] = opzioni[0]
+    with c_sel:
+        c_prec, c_scelta, c_succ = st.columns([1, 3, 1])
+        c_prec.button("◀", key=f"prec_{chiave}", on_click=_sposta, args=(chiave, -1, opzioni),
+                      use_container_width=True)
+        c_succ.button("▶", key=f"succ_{chiave}", on_click=_sposta, args=(chiave, 1, opzioni),
+                      use_container_width=True)
+        scelta = c_scelta.selectbox("Coppia", opzioni, key=k, label_visibility="collapsed",
+                                    format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
+
     v = dati[scelta]
-    st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
-    grafico(v["h"], n_h, f"{scelta} · orario", sfondo)
-    grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo)
+    with c_graf:
+        grafico(v["h"], n_h, f"{scelta} · orario", sfondo, altezza)
+        grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo, altezza)
+        st.caption("Medie mobili: 🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200")
+    with c_det:
+        st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
 
 
 NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "
