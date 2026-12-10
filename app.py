@@ -166,11 +166,11 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         st.write(f"Grafici a candele, **orario** e **giornaliero**, delle coppie con trend daily {nome} "
                  "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde. Nel grafico orario le linee tratteggiate sono le medie del timeframe giornaliero.")
         altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
-        n_d = st.slider("Giorni visibili (daily)", 60, 400, 120, key=f"nd_{chiave}")
+        n_d = st.slider("Giorni visibili (daily)", 60, 400, 60, key=f"nd_{chiave}")
         n_h = st.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
-        altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 170, key=f"alt_{chiave}")
+        altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 300, key=f"alt_{chiave}")
         solo_prezzi = st.checkbox("Scala sui soli prezzi orari (nasconde le SMA giornaliere fuori scala)",
-                                  key=f"solo_{chiave}")
+                                  value=True, key=f"solo_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
