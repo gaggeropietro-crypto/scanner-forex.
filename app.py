@@ -46,7 +46,7 @@ def carica_macro():
 c_macro = st.expander("🌍 Filtro macro (tendenza OCSE)")
 with c_macro:
     filtro_attivo = st.checkbox("Filtro attivo", value=True, key="macro_attivo")
-    severita = st.slider("Severità: 1 = molto restrittivo, 4 = permissivo", 1, 4, 2, key="macro_sev")
+    severita = st.slider("Severità: 1 = molto restrittivo, 4 = permissivo", 1, 4, 1, key="macro_sev")
     if st.button("Ricarica dati macro", key="macro_ricarica"):
         carica_macro.clear()
         st.session_state.pop("macro_fallita", None)
@@ -207,6 +207,21 @@ def _sposta(chiave, passo, opzioni):
     st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
 
 
+def livelli_visibili(v, n_h):
+    """Quante delle 3 SMA giornaliere cadono nel campo dei prezzi del grafico orario (stessa scala
+    del grafico con 'solo prezzi'). None se i dati non bastano."""
+    h, d = v["h"], v["d"]
+    if h.empty or d.empty or "High" not in h.columns:
+        return None
+    s_d = sc.stato_sma(d["Close"])
+    if s_d is None:
+        return None
+    finestra = h.iloc[-n_h:]
+    basso, alto = float(finestra["Low"].min()), float(finestra["High"].max())
+    margine = (alto - basso) * 0.08 or alto * 0.001
+    return sum(basso - margine <= x <= alto + margine for x in s_d[1:4])
+
+
 def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
     stato = "UP" if rialzista else "DOWN"
     nome = "rialzista" if rialzista else "ribassista"
@@ -220,10 +235,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                  "evidenziate nelle altre schede. Medie mobili: 50 rossa, 100 gialla, 200 verde. Nel grafico orario le linee tratteggiate sono le medie del timeframe giornaliero.")
         altre = st.checkbox(f"Includi anche le altre coppie con trend daily {nome}", key=f"altre_{chiave}")
         n_d = st.slider("Giorni visibili (daily)", 60, 400, 60, key=f"nd_{chiave}")
-        n_h = st.slider("Candele visibili (orario)", 48, 800, 150, key=f"nh_{chiave}")
+        n_h = st.slider("Candele visibili (orario)", 48, 800, 80, key=f"nh_{chiave}")
         altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 300, key=f"alt_{chiave}")
         solo_prezzi = st.checkbox("Scala sui soli prezzi orari (nasconde le SMA giornaliere fuori scala)",
                                   value=True, key=f"solo_{chiave}")
+        min_sma = st.slider("Mostra solo le coppie con almeno N medie giornaliere nel campo dei prezzi "
+                            "orari (0 = tutte)", 0, 3, 1, key=f"minsma_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
@@ -232,10 +249,16 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
             s_sma = sc.stato_sma(d["Close"]) if not d.empty else None
             if c not in evidenziate and s_sma is not None and s_sma[0] == stato:
                 opzioni.append(c)
+    nascoste = []
+    if min_sma > 0:
+        visibili = [c for c in opzioni if (livelli_visibili(dati[c], n_h) or 0) >= min_sma]
+        nascoste = [c for c in opzioni if c not in visibili]
+        opzioni = visibili
     if not opzioni:
         with c_sel:
-            st.info(f"Nessuna coppia {nome} evidenziata in questo momento. "
-                    "Apri \"Dettagli e impostazioni\" e spunta la casella per vedere le altre coppie.")
+            st.info(f"Nessuna coppia {nome} da mostrare in questo momento"
+                    + (f" ({len(nascoste)} nascoste: medie giornaliere fuori scala)" if nascoste else "")
+                    + ". Apri \"Dettagli e impostazioni\" per cambiare i criteri.")
         return
 
     k = f"sel_{chiave}"
@@ -261,6 +284,8 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                    "tratteggiate (solo nell'orario): medie giornaliere.")
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
+        if nascoste:
+            st.caption("Nascoste perché le medie giornaliere sono fuori scala: " + ", ".join(nascoste))
 
 
 NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "

@@ -25,7 +25,7 @@ VOL_FIN_REC = int(os.environ.get("VOL_FIN_REC") or 24)
 VOL_FIN_RIF = int(os.environ.get("VOL_FIN_RIF") or 120)
 VOL_CALO = float(os.environ.get("VOL_CALO") or 20)         # calo minimo volumi, %
 VOL_AUMENTO = float(os.environ.get("VOL_AUMENTO") or 20)   # aumento minimo volumi, %
-SEVERITA_MACRO = int(os.environ.get("MACRO_SEVERITA") or 2)   # filtro macro: 1 = molto restrittivo, 4 = permissivo, 0 = spento
+SEVERITA_MACRO = int(os.environ.get("MACRO_SEVERITA") or 1)   # filtro macro: 1 = molto restrittivo, 4 = permissivo, 0 = spento
 MAX_ASSENZE = 4   # controlli consecutivi di assenza prima di "riarmare" una coppia (circa 1 ora)
 
 
