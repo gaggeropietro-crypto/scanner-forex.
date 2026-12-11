@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 import analisi as sc
+import livelli as lv
 import macro as mc
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
@@ -129,9 +130,13 @@ def serie_medie(df, n):
 
 
 COLORI_SMA = {"SMA50": "#d62728", "SMA100": "#f2c200", "SMA200": "#2ca02c"}
+# supporti/resistenze: giornalieri blu, mensili viola (tratteggio diverso da quello delle SMA)
+STILE_SR = {"D1": {"colore": "#1f77b4", "dash": [3, 3], "spessore": 1.5},
+            "MN": {"colore": "#9467bd", "dash": [8, 3], "spessore": 2.2}}
 
 
-def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170, livelli=None, solo_prezzi=False):
+def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170, livelli=None, solo_prezzi=False,
+                       sr=None):
     """livelli: {"SMA50": valore, "SMA100": valore, "SMA200": valore} = SMA giornaliere,
     disegnate come linee orizzontali tratteggiate. solo_prezzi: la scala segue solo le candele
     e le linee fuori scala vengono nascoste."""
@@ -164,12 +169,18 @@ def costruisci_grafico(candele, medie, sfondo, titolo="", altezza=170, livelli=N
                                               strokeWidth=1.5, clip=solo_prezzi).encode(
             y=alt.Y("Valore:Q", scale=scala, title=None, axis=asse_y),
             tooltip=["Livello:N", alt.Tooltip("Valore:Q", format=".5f")]))
+    for x in (sr or []):    # supporti e resistenze: [{nome, valore, tocchi, colore, dash, spessore}]
+        dl = pd.DataFrame({"Livello": [x["nome"]], "Valore": [float(x["valore"])], "Tocchi": [int(x["tocchi"])]})
+        strati.append(alt.Chart(dl).mark_rule(color=x["colore"], strokeDash=x["dash"],
+                                              strokeWidth=x["spessore"], clip=solo_prezzi).encode(
+            y=alt.Y("Valore:Q", scale=scala, title=None, axis=asse_y),
+            tooltip=["Livello:N", alt.Tooltip("Valore:Q", format=".5f"), "Tocchi:Q"]))
     return alt.layer(*strati).properties(
         height=altezza, background=sfondo,
         title=alt.TitleParams(text=titolo, fontSize=13, anchor="start"))
 
 
-def grafico(df, n, titolo, sfondo, altezza=170, livelli=None, solo_prezzi=False):
+def grafico(df, n, titolo, sfondo, altezza=170, livelli=None, solo_prezzi=False, sr=None):
     if df.empty or len(df) < 20:
         st.info(f"{titolo}: dati non disponibili.")
         return
@@ -179,7 +190,7 @@ def grafico(df, n, titolo, sfondo, altezza=170, livelli=None, solo_prezzi=False)
         return
     try:
         st.altair_chart(costruisci_grafico(serie_candele(df, n), serie_medie(df, n), sfondo,
-                                           titolo, altezza, livelli, solo_prezzi),
+                                           titolo, altezza, livelli, solo_prezzi, sr),
                         use_container_width=True)
     except Exception as e:
         st.error(f"Impossibile disegnare il grafico: {e}")
@@ -239,6 +250,8 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         altezza = st.slider("Altezza di ogni grafico (px)", 120, 400, 300, key=f"alt_{chiave}")
         solo_prezzi = st.checkbox("Scala sui soli prezzi orari (nasconde le SMA giornaliere fuori scala)",
                                   value=True, key=f"solo_{chiave}")
+        mostra_sr = st.checkbox("Mostra supporti e resistenze (giornalieri e mensili) nel grafico orario",
+                                value=True, key=f"sr_{chiave}")
         min_sma = st.slider("Mostra solo le coppie con almeno N medie giornaliere nel campo dei prezzi "
                             "orari (0 = tutte)", 0, 3, 1, key=f"minsma_{chiave}")
 
@@ -274,18 +287,28 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                     format_func=lambda c: ("⭐ " if c in evidenziate else "") + c)
 
     v = dati[scelta]
+    sr_righe = []
+    if mostra_sr and not v["h"].empty and not v["d"].empty:
+        sr_righe = lv.livelli_sr(v["d"], float(v["h"]["Close"].iloc[-1]))
+    sr = [dict(nome=f"{x['tipo']} {x['tf']}", valore=x["livello"], tocchi=x["tocchi"], **STILE_SR[x["tf"]])
+          for x in sr_righe]
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
                    if sma_d is not None else None)
-        grafico(v["h"], n_h, f"{scelta} · orario", sfondo, altezza, livelli, solo_prezzi)
+        grafico(v["h"], n_h, f"{scelta} · orario", sfondo, altezza, livelli, solo_prezzi, sr)
         grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo, altezza)
-        st.caption("🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200. Linee continue: medie del grafico; "
-                   "tratteggiate (solo nell'orario): medie giornaliere.")
+        st.caption("🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200. Linee continue: medie del grafico; tratteggiate "
+                   "(solo nell'orario): medie giornaliere, supporti/resistenze giornalieri (blu) e mensili (viola).")
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
         if nascoste:
             st.caption("Nascoste perché le medie giornaliere sono fuori scala: " + ", ".join(nascoste))
+        if sr_righe:
+            st.caption("Supporti e resistenze principali (anche quelli fuori dal grafico):")
+            st.dataframe(pd.DataFrame(sr_righe).rename(columns={
+                "tf": "Timeframe", "tipo": "Tipo", "livello": "Livello", "tocchi": "Tocchi",
+                "dist_pct": "Distanza %"}), use_container_width=True, hide_index=True)
 
 
 NOTA_ORDINE = ("Ordinate per durata: in alto la coppia che soddisfa le condizioni da più tempo "

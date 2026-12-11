@@ -46,18 +46,18 @@ def _scarica_sicuro(coppia, periodo, intervallo):
 
 
 def _coppia(c):
-    return c, _scarica_sicuro(c, "2y", "1d"), _scarica_sicuro(c, "60d", "1h")
+    return c, _scarica_sicuro(c, "5y", "1d"), _scarica_sicuro(c, "60d", "1h")
 
 
 def scarica_tutto(coppie=DA_ANALIZZARE, workers=5):
-    """Scarica daily (2 anni) e orario (60 giorni) per tutte le coppie, in parallelo.
+    """Scarica daily (5 anni) e orario (60 giorni) per tutte le coppie, in parallelo.
     I download falliti (es. 'database is locked') vengono ripetuti uno alla volta."""
     with ThreadPoolExecutor(max_workers=workers) as ex:
         risultati = list(ex.map(_coppia, coppie))
     dati = {c: {"d": d, "h": h} for c, d, h in risultati}
     for c in coppie:
         if dati[c]["d"].empty:
-            dati[c]["d"] = _scarica_sicuro(c, "2y", "1d")
+            dati[c]["d"] = _scarica_sicuro(c, "5y", "1d")
         if dati[c]["h"].empty:
             dati[c]["h"] = _scarica_sicuro(c, "60d", "1h")
     return dati
