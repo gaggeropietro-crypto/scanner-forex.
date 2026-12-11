@@ -4,10 +4,12 @@
 import json
 import os
 import sys
+import time
 
 import requests
 
 import analisi as sc
+import macro as mc
 
 TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
 SOGLIA_PCT = float(os.environ.get("SOGLIA_PCT") or 0.2)   # distanza massima dalla SMA200, in %
@@ -23,6 +25,7 @@ VOL_FIN_REC = int(os.environ.get("VOL_FIN_REC") or 24)
 VOL_FIN_RIF = int(os.environ.get("VOL_FIN_RIF") or 120)
 VOL_CALO = float(os.environ.get("VOL_CALO") or 20)         # calo minimo volumi, %
 VOL_AUMENTO = float(os.environ.get("VOL_AUMENTO") or 20)   # aumento minimo volumi, %
+SEVERITA_MACRO = int(os.environ.get("MACRO_SEVERITA") or 2)   # filtro macro: 1 = molto restrittivo, 4 = permissivo, 0 = spento
 MAX_ASSENZE = 4   # controlli consecutivi di assenza prima di "riarmare" una coppia (circa 1 ora)
 
 
@@ -86,6 +89,25 @@ def invia(titolo, testo, tag="chart_with_upwards_trend"):
     r.raise_for_status()
 
 
+def macro_con_cache(stato):
+    """Dati macro OCSE: riletti al massimo ogni 12 ore (restano nel file di stato). Se il download
+    fallisce usa gli ultimi dati validi (fino a 7 giorni), altrimenti nessun filtro."""
+    if SEVERITA_MACRO <= 0:
+        return None
+    ora = time.time()
+    if stato.get("macro") and ora - stato.get("macro_ts", 0) < 12 * 3600:
+        return stato["macro"]
+    try:
+        macro = mc.carica_macro()
+        stato["macro"], stato["macro_ts"] = macro, ora
+        return macro
+    except Exception as e:
+        print(f"Filtro macro: dati OCSE non disponibili ({e})")
+        if stato.get("macro") and ora - stato.get("macro_ts", 0) < 7 * 86400:
+            return stato["macro"]
+        return None
+
+
 def carica_stato():
     try:
         return json.load(open(STATO))
@@ -104,8 +126,20 @@ def main():
     pb, rb, _ = sc.scan_trend(dati)
     lu, co, _ = sc.scan_adx_rsi(dati, ADX_MIN, 14, 14, RSI_BASSA, RSI_ALTA, FINESTRA_RSI)
     vu, vd, _, _ = sc.scan_volumi(dati, VOL_FIN_REC, VOL_FIN_RIF, VOL_CALO, VOL_AUMENTO)
-    etichette = etichette_estratte(pb, rb, lu, co)
     stato = carica_stato()
+
+    # filtro macro: stesse regole dell'app
+    macro = macro_con_cache(stato)
+    esclusi = []
+    if macro:
+        pb, e1 = mc.filtra(pb, "rialzista", macro, SEVERITA_MACRO)
+        rb, e2 = mc.filtra(rb, "ribassista", macro, SEVERITA_MACRO)
+        lu, e3 = mc.filtra(lu, "rialzista", macro, SEVERITA_MACRO)
+        co, e4 = mc.filtra(co, "ribassista", macro, SEVERITA_MACRO)
+        vu, e5 = mc.filtra(vu, "rialzista", macro, SEVERITA_MACRO)
+        vd, e6 = mc.filtra(vd, "ribassista", macro, SEVERITA_MACRO)
+        esclusi = sorted({x["Coppia"] for x in e1 + e2 + e3 + e4 + e5 + e6})
+    etichette = etichette_estratte(pb, rb, lu, co)
 
     # 1) vicinanza alla SMA 200
     nuovi, attive = calcola_nuovi(dist, etichette, stato.get("attive", []), SOGLIA_PCT)
@@ -123,9 +157,11 @@ def main():
         righe = [riga_incrocio(d, r) for d, r in inc if r["Coppia"] in nuovi_inc]
         invia(f"{len(nuovi_inc)} nuova/e in ADX + Volumi", "\n".join(righe), tag="bar_chart")
 
+    print(f"Filtro macro: {'attivo' if macro else 'non attivo'} | escluse: {esclusi}")
     print(f"Estratte: {len(etichette)} | nuovi avvisi SMA200: {nuovi} | "
           f"ADX+Volumi presenti: {sorted(presenti)} | nuovi: {nuovi_inc}")
-    json.dump({"attive": attive, "incrocio": stato_inc}, open(STATO, "w"))
+    json.dump({"attive": attive, "incrocio": stato_inc,
+               "macro": stato.get("macro"), "macro_ts": stato.get("macro_ts", 0)}, open(STATO, "w"))
 
 
 if __name__ == "__main__":

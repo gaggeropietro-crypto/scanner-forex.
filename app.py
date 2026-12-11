@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 import analisi as sc
+import macro as mc
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
 st.title("📈 Scanner Forex")
@@ -34,6 +35,58 @@ with st.spinner("Scarico i dati da Yahoo Finance (può richiedere un minuto)..."
 with col1:
     st.caption("Dati aggiornati alle " + time.strftime("%H:%M:%S", time.localtime(ts))
                + " (UTC del server). Cache di 15 minuti.")
+
+
+@st.cache_resource(ttl=43200, show_spinner=False)
+def carica_macro():
+    """Dati macro OCSE (mensili): riletti al massimo ogni 12 ore. Se il download fallisce non si memorizza nulla."""
+    return mc.carica_macro()
+
+
+c_macro = st.expander("🌍 Filtro macro (tendenza OCSE)")
+with c_macro:
+    filtro_attivo = st.checkbox("Filtro attivo", value=True, key="macro_attivo")
+    severita = st.slider("Severità: 1 = molto restrittivo, 4 = permissivo", 1, 4, 2, key="macro_sev")
+    if st.button("Ricarica dati macro", key="macro_ricarica"):
+        carica_macro.clear()
+        st.session_state.pop("macro_fallita", None)
+
+macro, errore_macro = None, None
+if filtro_attivo:
+    fallita = st.session_state.get("macro_fallita")
+    if fallita and time.time() - fallita < 600:
+        errore_macro = st.session_state.get("macro_errore", "errore")
+    else:
+        try:
+            with st.spinner("Leggo i dati macro dell'OCSE..."):
+                macro = carica_macro()
+        except Exception as e:
+            st.session_state["macro_fallita"] = time.time()
+            st.session_state["macro_errore"] = str(e)[:150]
+            errore_macro = st.session_state["macro_errore"]
+if errore_macro:
+    st.warning(f"Filtro macro non attivo: dati OCSE non disponibili ({errore_macro}). "
+               "Nuovo tentativo tra qualche minuto.")
+with c_macro:
+    st.caption("Per ogni valuta: +1 se l'indicatore anticipatore OCSE (CLI) è sopra 100, −1 se è sotto; "
+               "+1 se è salito negli ultimi 3 mesi, −1 se è sceso. Punteggio della coppia = valuta base "
+               "meno valuta quotata. Le candidate rialziste sono escluse se il punteggio è ≤ −severità, "
+               "le ribassiste se è ≥ +severità. Dati mensili, riletti ogni 12 ore. "
+               "Le valute senza dati (per esempio RUB, SGD) non vengono filtrate.")
+    if macro:
+        st.dataframe(mc.tabella_macro(macro), use_container_width=True, hide_index=True)
+
+
+def macro_filtra(righe, direzione):
+    if not macro:
+        return righe, []
+    return mc.filtra(righe, direzione, macro, severita)
+
+
+def escluse_box(escluse):
+    if escluse:
+        with st.expander(f"Escluse dal filtro macro ({len(escluse)})"):
+            st.dataframe(pd.DataFrame(escluse), use_container_width=True, hide_index=True)
 
 
 def tabella(titolo, righe):
@@ -220,8 +273,11 @@ with tab1:
     st.write("Trend **daily** (SMA 50/100/200) in contrasto con il trend **orario**.")
     st.caption(NOTA_ORDINE)
     pb, rb, err = sc.scan_trend(dati)
+    pb, esc_a = macro_filtra(pb, "rialzista")
+    rb, esc_b = macro_filtra(rb, "ribassista")
     tabella("Daily rialzista / orario ribassista (possibile pullback)", pb)
     tabella("Daily ribassista / orario rialzista (possibile rimbalzo)", rb)
+    escluse_box(esc_a + esc_b)
     errori_box(err)
 
 with tab2:
@@ -237,8 +293,11 @@ with tab2:
         adx_per = c2.number_input("Periodo ADX", 2, 50, 14)
     lu, co, err = sc.scan_adx_rsi(dati, adx_min, int(rsi_per), int(adx_per),
                                   rsi_bassa, rsi_alta, finestra)
+    lu, esc_a = macro_filtra(lu, "rialzista")
+    co, esc_b = macro_filtra(co, "ribassista")
     tabella("Candidati rialzisti (daily UP + ADX alto + RSI rientrato dal basso)", lu)
     tabella("Candidati ribassisti (daily DOWN + ADX alto + RSI rientrato dall'alto)", co)
+    escluse_box(esc_a + esc_b)
     errori_box(err)
 
 with tab3:
@@ -253,6 +312,8 @@ with tab3:
         calo = st.slider("Calo minimo dei volumi (%)", 5, 70, 20)
         aumento = st.slider("Aumento minimo dei volumi (%)", 5, 200, 20)
     vu, vd, err, stima = sc.scan_volumi(dati, int(fin_rec), int(fin_rif), calo, aumento)
+    vu, esc_a = macro_filtra(vu, "rialzista")
+    vd, esc_b = macro_filtra(vd, "ribassista")
     if stima:
         st.warning("Yahoo Finance non fornisce volumi reali per il forex (sono sempre zero). "
                    "Dove manca il volume uso come **stima** l'ampiezza delle candele orarie "
@@ -260,12 +321,13 @@ with tab3:
                    "La colonna \"Fonte\" indica cosa è stato usato.")
     tabella("Daily rialzista con volumi orari in calo", vu)
     tabella("Daily ribassista con volumi orari in aumento", vd)
+    escluse_box(esc_a + esc_b)
     errori_box(err)
 
 with tab4:
     st.write("Coppie presenti **sia** nell'analisi ADX + RSI **sia** in quella dei Volumi, "
              "con la stessa direzione del trend daily.")
-    st.caption("Usa i parametri impostati nelle schede \"ADX + RSI\" e \"Volumi\". "
+    st.caption("Usa i parametri impostati nelle schede \"ADX + RSI\" e \"Volumi\" e il filtro macro. "
                "La durata è il tempo in cui valgono entrambe le condizioni. " + NOTA_ORDINE)
     if stima:
         st.warning("Volumi stimati con l'ampiezza delle candele (High−Low), non volumi reali: "
