@@ -253,7 +253,7 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         mostra_sr = st.checkbox("Mostra supporti e resistenze (giornalieri e mensili) nel grafico orario",
                                 value=True, key=f"sr_{chiave}")
         min_sma = st.slider("Mostra solo le coppie con almeno N medie giornaliere nel campo dei prezzi "
-                            "orari (0 = tutte)", 0, 3, 1, key=f"minsma_{chiave}")
+                            "orari (0 = tutte)", 0, 3, 0, key=f"minsma_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
