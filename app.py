@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 import analisi as sc
+import intraday as it
 import livelli as lv
 import macro as mc
 
@@ -36,6 +37,12 @@ with st.spinner("Scarico i dati da Yahoo Finance (può richiedere un minuto)..."
 with col1:
     st.caption("Dati aggiornati alle " + time.strftime("%H:%M:%S", time.localtime(ts))
                + " (UTC del server). Cache di 15 minuti.")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def carica_intraday(coppia, tf):
+    """Candele sotto l'ora della sola coppia mostrata: un download alla scelta, in cache 5 minuti."""
+    return it.scarica_intraday(coppia, tf)
 
 
 @st.cache_resource(ttl=43200, show_spinner=False)
@@ -254,6 +261,10 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                 value=True, key=f"sr_{chiave}")
         min_sma = st.slider("Mostra solo le coppie con almeno N medie giornaliere nel campo dei prezzi "
                             "orari (0 = tutte)", 0, 3, 0, key=f"minsma_{chiave}")
+        mostra_ist = st.checkbox("Mostra il segnale di ripartenza a breve termine (sotto l'ora)",
+                                 value=True, key=f"ist_{chiave}")
+        tf_ist = st.selectbox("Time frame del segnale", list(it.PERIODI), index=2, key=f"tf_{chiave}",
+                              format_func=lambda t: it.ETICHETTE[t])
 
     opzioni = list(evidenziate)
     if altre:
@@ -292,6 +303,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         sr_righe = lv.livelli_sr(v["d"], float(v["h"]["Close"].iloc[-1]))
     sr = [dict(nome=f"{x['tipo']} {x['tf']}", valore=x["livello"], tocchi=x["tocchi"], **STILE_SR[x["tf"]])
           for x in sr_righe]
+    df_ist, ist = pd.DataFrame(), None
+    if mostra_ist:
+        df_ist = carica_intraday(scelta, tf_ist)
+        ist = it.segnale_ripartenza(df_ist, "su" if rialzista else "giu")
+        with c_sel:
+            st.caption(it.riassunto(ist, tf_ist, rialzista))
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
@@ -300,6 +317,19 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         grafico(v["d"], n_d, f"{scelta} · giornaliero", sfondo, altezza)
         st.caption("🟥 SMA 50 · 🟨 SMA 100 · 🟩 SMA 200. Linee continue: medie del grafico; tratteggiate "
                    "(solo nell'orario): medie giornaliere, supporti/resistenze giornalieri (blu) e mensili (viola).")
+        if mostra_ist:
+            verso = "al rialzo" if rialzista else "al ribasso"
+            st.write(f"**⚡ Segnale a {it.ETICHETTE[tf_ist]}: ripartenza {verso}**")
+            if ist is None:
+                st.info("Dati a breve termine non disponibili per questa coppia in questo momento.")
+            else:
+                st.dataframe(it.tabella_condizioni(ist), use_container_width=True, hide_index=True)
+                grafico(df_ist, it.CANDELE_GRAFICO[tf_ist], f"{scelta} · {tf_ist}", sfondo, altezza)
+                st.line_chart(it.serie_rsi(df_ist, it.CANDELE_GRAFICO[tf_ist]), height=130)
+                st.caption("Segnale nella direzione del trend giornaliero: RSI(14) rientrato dalla zona estrema, "
+                           "istogramma MACD in inversione, rottura dell'ultimo massimo/minimo recente. "
+                           "È calcolato anche sulla candela in corso, quindi può cambiare finché non si chiude. "
+                           "Non è una previsione: è un segnale in ritardo e può dare falsi allarmi.")
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
         if nascoste:
