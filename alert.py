@@ -1,7 +1,9 @@
 """Controllo periodico (GitHub Actions, ogni 15 minuti).
-Invia solo due tipi di avviso ntfy:
+Invia solo quattro tipi di avviso ntfy:
   1) nuovo grafico: una coppia entra nelle schede "Grafici rialzisti" / "Grafici ribassisti";
-  2) grafico rimosso: una coppia ne esce.
+  2) grafico rimosso: una coppia ne esce;
+  3) semaforo giallo: il segnale a breve termine di una coppia dei grafici sale a 2/3;
+  4) semaforo verde: sale a 3/3.
 L'elenco dei grafici e' quello evidenziato (con la stella) nell'app, con i parametri predefiniti."""
 import json
 import os
@@ -11,6 +13,7 @@ import time
 import requests
 
 import analisi as sc
+import intraday as it
 import macro as mc
 
 TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
@@ -29,6 +32,10 @@ SEVERITA_MACRO = int(os.environ.get("MACRO_SEVERITA") or 1)   # filtro macro: 1 
 ASSENZE = int(os.environ.get("GRAFICI_ASSENZE") or 2)      # controlli di fila senza la coppia prima di avvisare la rimozione
 DATI_MINIMI = 0.8                                          # quota minima di coppie con dati per fidarsi del controllo
 NOME_DIR = {"su": "rialzisti", "giu": "ribassisti"}
+TF_SEGNALE = os.environ.get("TF_SEGNALE") or "15m"          # time frame del semaforo (1m, 5m, 15m, 30m)
+if TF_SEGNALE not in it.PERIODI:
+    TF_SEGNALE = "15m"
+PAUSA_SEMAFORO = float(os.environ.get("SEMAFORO_PAUSA_ORE") or 2) * 3600   # stesso colore non ripetuto prima di tanto
 
 
 def macro_con_cache(stato):
@@ -78,12 +85,42 @@ def aggiorna_grafici(presenti, prec, altrove=frozenset(), max_assenze=ASSENZE):
     return nuove, sorted(rimosse), stato
 
 
-def invia(titolo, testo, tag="chart_with_upwards_trend"):
+def aggiorna_semafori(punti_ora, prec, in_elenco, ora, pausa=PAUSA_SEMAFORO):
+    """punti_ora: {coppia: (direzione, punti)} per le coppie dei grafici con dati; prec: stato precedente
+    {coppia: {dir, punti, ts: {"2": t, "3": t}}}; in_elenco: coppie ancora nei grafici.
+    Avvisa solo le SALITE: verde quando i punti passano a 3, giallo quando passano a 2 (da 0 o 1).
+    Lo stesso colore per la stessa coppia non si ripete prima di `pausa` secondi (il segnale e' calcolato
+    anche sulla candela in corso e puo' oscillare). Ritorna (verdi, gialli, nuovo_stato)."""
+    verdi, gialli, nuovo = [], [], {}
+    for c, (d, p) in punti_ora.items():
+        v = prec.get(c)
+        if v is None or v.get("dir") != d:
+            v = {"dir": d, "punti": 0, "ts": {}}       # coppia nuova nei grafici o cambiata di direzione
+        ts, prima = dict(v.get("ts", {})), v.get("punti", 0)
+        if p >= 3 and prima < 3 and ora - ts.get("3", 0) >= pausa:
+            verdi.append(c); ts["3"] = ora
+        elif p == 2 and prima < 2 and ora - ts.get("2", 0) >= pausa:
+            gialli.append(c); ts["2"] = ora
+        nuovo[c] = {"dir": d, "punti": p, "ts": ts}
+    for c, v in prec.items():                          # download fallito ma coppia ancora nei grafici
+        if c not in nuovo and c in in_elenco:
+            nuovo[c] = v
+    return sorted(verdi), sorted(gialli), nuovo
+
+
+def riga_semaforo(c, d, sig):
+    sigle = ["RSI", "MACD", "rottura"]
+    cond = " · ".join(f"{n} {'✓' if ok else '✗'}" for n, (_, ok, _det) in zip(sigle, sig["condizioni"]))
+    verso = "al rialzo" if d == "su" else "al ribasso"
+    return f"{c} ({NOME_DIR[d]}): {sig['punti']}/{sig['totale']} {it.SEMAFORO[sig['punti']][1]} {verso} [{cond}]"
+
+
+def invia(titolo, testo, tag="chart_with_upwards_trend", priorita="high"):
     if not TOPIC:
         print("NTFY_TOPIC non impostato: notifica non inviata.\n", titolo, testo)
         return
     r = requests.post(f"https://ntfy.sh/{TOPIC}", data=testo.encode("utf-8"),
-                      headers={"Title": titolo, "Priority": "high", "Tags": tag}, timeout=20)
+                      headers={"Title": titolo, "Priority": priorita, "Tags": tag}, timeout=20)
     r.raise_for_status()
 
 
@@ -132,8 +169,9 @@ def main():
     firma = f"macro={SEVERITA_MACRO if macro else 0}"
     prec = stato.get("grafici")
 
+    baseline = prec is None or stato.get("firma") != firma
     nuove, rimosse = [], []
-    if prec is None or stato.get("firma") != firma:
+    if baseline:
         # primo avvio o cambio di impostazioni (es. filtro macro attivato/disattivato): si memorizza
         # la situazione attuale senza inviare avvisi
         stato["grafici"] = {"su": {c: 0 for c in su}, "giu": {c: 0 for c in giu}}
@@ -152,8 +190,33 @@ def main():
             invia(f"Grafico rimosso: {len(rimosse)}", "\n".join(righe), tag="heavy_minus_sign")
     stato["firma"] = firma
 
+    # semaforo a breve termine delle coppie nei grafici
+    direzioni = {c: "su" for c in su}
+    direzioni.update({c: "giu" for c in giu if c not in direzioni})
+    sigs = {}
+    for c, d in direzioni.items():
+        df_ist = it.scarica_intraday(c, TF_SEGNALE)
+        if df_ist.empty:
+            df_ist = it.scarica_intraday(c, TF_SEGNALE)        # un secondo tentativo
+        sig = it.segnale_ripartenza(df_ist, d) if not df_ist.empty else None
+        if sig:
+            sigs[c] = (d, sig)
+    verdi, gialli = [], []
+    if baseline or "semaforo" not in stato:
+        stato["semaforo"] = {c: {"dir": d, "punti": s["punti"], "ts": {}} for c, (d, s) in sigs.items()}
+    else:
+        verdi, gialli, stato["semaforo"] = aggiorna_semafori(
+            {c: (d, s["punti"]) for c, (d, s) in sigs.items()}, stato["semaforo"], set(direzioni), time.time())
+        if verdi:
+            invia(f"Semaforo verde: {len(verdi)}", "\n".join(riga_semaforo(c, *sigs[c]) for c in verdi),
+                  tag="green_circle")
+        if gialli:
+            invia(f"Semaforo giallo: {len(gialli)}", "\n".join(riga_semaforo(c, *sigs[c]) for c in gialli),
+                  tag="yellow_circle", priorita="default")
+
     print(f"Filtro macro: {'attivo' if macro else 'non attivo'} | grafici rialzisti: {sorted(su)} | "
-          f"ribassisti: {sorted(giu)} | nuovi: {nuove} | rimossi: {rimosse}")
+          f"ribassisti: {sorted(giu)} | nuovi: {nuove} | rimossi: {rimosse} | "
+          f"semafori verdi: {verdi} | gialli: {gialli}")
     salva_stato(stato)
 
 
