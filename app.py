@@ -225,6 +225,11 @@ def _sposta(chiave, passo, opzioni):
     st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
 
 
+def url_investing(coppia):
+    """Pagina della coppia su Investing.com (formato currencies/eur-usd)."""
+    return f"https://www.investing.com/currencies/{coppia[:3].lower()}-{coppia[3:].lower()}"
+
+
 def livelli_visibili(v, n_h):
     """Quante delle 3 SMA giornaliere cadono nel campo dei prezzi del grafico orario (stessa scala
     del grafico con 'solo prezzi'). None se i dati non bastano."""
@@ -307,8 +312,11 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
     if mostra_ist:
         df_ist = carica_intraday(scelta, tf_ist)
         ist = it.segnale_ripartenza(df_ist, "su" if rialzista else "giu")
-        with c_sel:
-            st.caption(it.riassunto(ist, tf_ist, rialzista))
+    with c_sel:
+        r1, r2 = st.columns([3, 2])
+        if mostra_ist:
+            r1.caption(it.riassunto(ist, tf_ist, rialzista))
+        r2.link_button("Investing.com ↗", url_investing(scelta), use_container_width=True)
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
