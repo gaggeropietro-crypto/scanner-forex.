@@ -1,0 +1,55 @@
+name: Alert SMA200
+
+on:
+  schedule:
+    # ogni 15 minuti dal lunedi al venerdi (UTC), ma NON a :00/:15/:30/:45: sono gli orari piu'
+    # affollati di GitHub, dove le esecuzioni programmate vengono ritardate o saltate
+    - cron: "7,22,37,52 * * * 1-5"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Invia solo una notifica di prova"
+        type: boolean
+        default: false
+      stato:
+        description: "Invia un riepilogo dello stato (coppie nei grafici, semafori, filtro macro)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: alert-scanner
+  cancel-in-progress: false
+
+jobs:
+  controlla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-alert.txt
+
+      - run: pip install -r requirements-alert.txt
+
+      # memorizza lo stato (coppie nei grafici, semafori, avvisi in coda) tra un controllo e l'altro
+      - uses: actions/cache@v4
+        with:
+          path: state.json
+          key: stato-${{ github.run_id }}
+          restore-keys: stato-
+
+      - name: Esegui controllo
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ "${{ github.event.inputs.test }}" = "true" ]; then
+            python alert.py --test
+          elif [ "${{ github.event.inputs.stato }}" = "true" ]; then
+            python alert.py --stato
+          else
+            python alert.py
+          fi
