@@ -8,6 +8,7 @@ import analisi as sc
 import intraday as it
 import livelli as lv
 import macro as mc
+import tassi as tx
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
 st.title("📈 Scanner Forex")
@@ -83,6 +84,26 @@ with c_macro:
                "Le valute senza dati (per esempio RUB, SGD) non vengono filtrate.")
     if macro:
         st.dataframe(mc.tabella_macro(macro), use_container_width=True, hide_index=True)
+
+
+@st.cache_resource(ttl=43200, show_spinner=False)
+def carica_tassi():
+    """Tassi delle banche centrali (BIS): riletti al massimo ogni 12 ore. Se il download fallisce non si memorizza nulla."""
+    return tx.carica_tassi()
+
+
+tassi, errore_tassi = None, None
+fallita_t = st.session_state.get("tassi_fallita")
+if fallita_t and time.time() - fallita_t < 600:
+    errore_tassi = st.session_state.get("tassi_errore", "errore")
+else:
+    try:
+        with st.spinner("Leggo i tassi delle banche centrali..."):
+            tassi = carica_tassi()
+    except Exception as e:
+        st.session_state["tassi_fallita"] = time.time()
+        st.session_state["tassi_errore"] = str(e)[:150]
+        errore_tassi = st.session_state["tassi_errore"]
 
 
 def macro_filtra(righe, direzione):
@@ -317,6 +338,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         if mostra_ist:
             r1.caption(it.riassunto(ist, tf_ist, rialzista))
         r2.link_button("Investing.com ↗", url_investing(scelta), use_container_width=True)
+        if tassi:
+            riga_t = tx.riga_tassi(scelta, tassi)
+            if riga_t:
+                st.caption(riga_t)
+        elif errore_tassi:
+            st.caption("🏦 Tassi delle banche centrali non disponibili al momento.")
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
@@ -340,6 +367,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                            "Non è una previsione: è un segnale in ritardo e può dare falsi allarmi.")
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
+        if tassi:
+            st.caption("Tassi di riferimento delle banche centrali (fonte BIS, aggiornamento settimanale). "
+                       "Il differenziale è la differenza tra il tasso della valuta base e quello della quotata: "
+                       "positivo = carry a favore di chi compra la coppia. Lo swap che applica il tuo broker è "
+                       "diverso: dipende anche dalle sue condizioni.")
+            st.dataframe(tx.tabella_tassi(tassi), use_container_width=True, hide_index=True)
         if nascoste:
             st.caption("Nascoste perché le medie giornaliere sono fuori scala: " + ", ".join(nascoste))
         if sr_righe:
