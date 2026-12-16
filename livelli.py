@@ -48,7 +48,7 @@ def _tolleranza(df, minimo):
     return max(minimo, 0.4 * float(ampiezza)) if pd.notna(ampiezza) else minimo
 
 
-def livelli_sr(d, prezzo):
+def livelli_sr(d, prezzo, per_lato_d=2, per_lato_m=1):
     """Supporti/resistenze principali. d = candele giornaliere (High, Low, Close).
     Giornalieri: 2 sopra e 2 sotto il prezzo, toccati almeno 2 volte.
     Mensili (giornaliero raggruppato per mese): 1 sopra e 1 sotto.
@@ -62,8 +62,8 @@ def livelli_sr(d, prezzo):
             out.append({"tf": tf, "tipo": tipo, "livello": round(liv, 5), "tocchi": tocchi,
                         "dist_pct": round((liv / prezzo - 1) * 100, 2)})
 
-    aggiungi("D1", livelli_chiave(d, prezzo, k=5, tol=_tolleranza(d, 0.001), minimo_tocchi=2, per_lato=2))
+    aggiungi("D1", livelli_chiave(d, prezzo, k=5, tol=_tolleranza(d, 0.001), minimo_tocchi=2, per_lato=per_lato_d))
     m = d.resample("MS").agg({"High": "max", "Low": "min", "Close": "last"}).dropna()
     if len(m) >= 12:
-        aggiungi("MN", livelli_chiave(m, prezzo, k=2, tol=_tolleranza(m, 0.004), minimo_tocchi=1, per_lato=1))
+        aggiungi("MN", livelli_chiave(m, prezzo, k=2, tol=_tolleranza(m, 0.004), minimo_tocchi=1, per_lato=per_lato_m))
     return out

@@ -35,6 +35,9 @@ ASSENZE = int(os.environ.get("GRAFICI_ASSENZE") or 2)      # controlli di fila s
 DATI_MINIMI = 0.8                                          # quota minima di coppie con dati per fidarsi del controllo
 NOME_DIR = {"su": "rialzisti", "giu": "ribassisti"}
 TF_SEGNALE = os.environ.get("TF_SEGNALE") or "15m"          # time frame del semaforo (1m, 5m, 15m, 30m)
+SEGNALE_MODO = os.environ.get("SEGNALE_MODO") or "avanzato"  # "avanzato" (livello, divergenza, struttura...) o "classico"
+if SEGNALE_MODO not in it.MODI:
+    SEGNALE_MODO = "avanzato"
 if TF_SEGNALE not in it.PERIODI:
     TF_SEGNALE = "15m"
 PAUSA_SEMAFORO = float(os.environ.get("SEMAFORO_PAUSA_ORE") or 2) * 3600   # stesso colore non ripetuto prima di tanto
@@ -116,10 +119,10 @@ def aggiorna_semafori(punti_ora, prec, in_elenco, ora, pausa=PAUSA_SEMAFORO):
 
 
 def riga_semaforo(c, d, sig):
-    sigle = ["RSI", "MACD", "rottura"]
-    cond = " · ".join(f"{n} {'✓' if ok else '✗'}" for n, (_, ok, _det) in zip(sigle, sig["condizioni"]))
+    cond = " · ".join(f"{it.sigla(n)} {'✓' if ok else '✗'}" for n, ok, _det in sig["condizioni"])
     verso = "al rialzo" if d == "su" else "al ribasso"
-    return f"{c} ({NOME_DIR[d]}): {sig['punti']}/{sig['totale']} {it.SEMAFORO[sig['punti']][1]} {verso} [{cond}]"
+    return (f"{c} ({NOME_DIR[d]}): {sig.get('n_ok', sig['punti'])}/{sig['totale']} "
+            f"{it.SEMAFORO[sig['punti']][1]} {verso} [{cond}]")
 
 
 # ---------------------------------------------------------------- invio, con ritentativi e coda
@@ -194,8 +197,9 @@ def rapporto(validi, totale, su, giu, sigs, macro, stato, ora):
     righe = [f"Dati: {validi}/{totale} coppie",
              f"Grafici rialzisti ({len(su)}): {', '.join(sorted(su)) or '-'}",
              f"Grafici ribassisti ({len(giu)}): {', '.join(sorted(giu)) or '-'}"]
-    sem = [f"{c} {it.SEMAFORO[s['punti']][0]}{s['punti']}/3" for c, (d, s) in sorted(sigs.items())]
-    righe.append(f"Semafori {TF_SEGNALE}: {', '.join(sem) or '-'}")
+    sem = [f"{c} {it.SEMAFORO[s['punti']][0]}{s.get('n_ok', s['punti'])}/{s['totale']}"
+           for c, (d, s) in sorted(sigs.items())]
+    righe.append(f"Semafori {TF_SEGNALE} ({SEGNALE_MODO}): {', '.join(sem) or '-'}")
     if SEVERITA_MACRO <= 0:
         righe.append("Filtro macro: spento")
     else:
@@ -280,7 +284,8 @@ def main():
         df_ist = it.scarica_intraday(c, TF_SEGNALE)
         if df_ist.empty:
             df_ist = it.scarica_intraday(c, TF_SEGNALE)        # un secondo tentativo
-        sig = it.segnale_ripartenza(df_ist, d) if not df_ist.empty else None
+        sig = (it.segnale(df_ist, d, SEGNALE_MODO, it.contesto(dati[c]["d"]), TF_SEGNALE)
+               if not df_ist.empty else None)
         if sig:
             sigs[c] = (d, sig)
 

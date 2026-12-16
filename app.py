@@ -9,6 +9,7 @@ import intraday as it
 import livelli as lv
 import macro as mc
 import tassi as tx
+import verifica as vf
 
 st.set_page_config(page_title="Scanner Forex", page_icon="📈", layout="wide")
 st.title("📈 Scanner Forex")
@@ -84,6 +85,12 @@ with c_macro:
                "Le valute senza dati (per esempio RUB, SGD) non vengono filtrate.")
     if macro:
         st.dataframe(mc.tabella_macro(macro), use_container_width=True, hide_index=True)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def carica_storico(coppia, tf):
+    """Storico a breve termine (fino a 60 giorni) per la verifica del segnale: in cache un'ora."""
+    return it.scarica_intraday(coppia, tf, storico=True)
 
 
 @st.cache_resource(ttl=43200, show_spinner=False)
@@ -291,6 +298,8 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                  value=True, key=f"ist_{chiave}")
         tf_ist = st.selectbox("Time frame del segnale", list(it.PERIODI), index=2, key=f"tf_{chiave}",
                               format_func=lambda t: it.ETICHETTE[t])
+        modo_segnale = st.selectbox("Modo del segnale", list(it.MODI), key=f"modo_{chiave}",
+                                    format_func=lambda m: it.MODI[m])
 
     opzioni = list(evidenziate)
     if altre:
@@ -332,7 +341,7 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
     df_ist, ist = pd.DataFrame(), None
     if mostra_ist:
         df_ist = carica_intraday(scelta, tf_ist)
-        ist = it.segnale_ripartenza(df_ist, "su" if rialzista else "giu")
+        ist = it.segnale(df_ist, "su" if rialzista else "giu", modo_segnale, it.contesto(v["d"]), tf_ist)
     with c_sel:
         r1, r2 = st.columns([3, 2])
         if mostra_ist:
@@ -361,10 +370,61 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                 st.dataframe(it.tabella_condizioni(ist), use_container_width=True, hide_index=True)
                 grafico(df_ist, it.CANDELE_GRAFICO[tf_ist], f"{scelta} · {tf_ist}", sfondo, altezza)
                 st.line_chart(it.serie_rsi(df_ist, it.CANDELE_GRAFICO[tf_ist]), height=130)
-                st.caption("Segnale nella direzione del trend giornaliero: RSI(14) rientrato dalla zona estrema, "
-                           "istogramma MACD in inversione, rottura dell'ultimo massimo/minimo recente. "
-                           "È calcolato anche sulla candela in corso, quindi può cambiare finché non si chiude. "
-                           "Non è una previsione: è un segnale in ritardo e può dare falsi allarmi.")
+                if modo_segnale == "avanzato":
+                    st.caption("Cinque condizioni nella direzione del trend giornaliero: prezzo su un livello chiave "
+                               "(supporto/resistenza o media giornaliera), divergenza dell'RSI, rottura di struttura, "
+                               "candela di conferma (hammer/engulfing) e MACD in inversione. Verde = almeno 4 su 5 "
+                               "con il livello; giallo = 3 su 5.")
+                else:
+                    st.caption("Tre condizioni nella direzione del trend giornaliero: RSI(14) rientrato dalla zona "
+                               "estrema, istogramma MACD in inversione, rottura dell'ultimo massimo/minimo recente.")
+                st.caption("Calcolato sulle sole candele chiuse. Non è una previsione: è un segnale che può dare "
+                           "falsi allarmi. Per misurarne l'efficacia usa la verifica sullo storico qui sotto.")
+        if mostra_ist:
+            with st.expander("🔬 Verifica sullo storico del segnale"):
+                st.caption("Per ogni segnale (a candela chiusa) si entra all'apertura della candela successiva: "
+                           "vittoria se il prezzo fa +N ATR a favore prima di −N ATR contro, entro il numero di candele "
+                           "scelto. Se nella stessa candela si toccano entrambi conta la perdita. Si usano solo i giorni "
+                           "in cui il trend giornaliero era nella direzione voluta e livelli calcolati fino a ieri. "
+                           "Il confronto è con ingressi a caso nella stessa direzione.")
+                chiave_ver = f"ver_{chiave}"
+                ambito = st.selectbox("Su quali coppie", ["Solo questa coppia", "Tutte le coppie dei grafici"],
+                                      key=f"amb_{chiave}")
+                c_a, c_b = st.columns(2)
+                mult_ver = c_a.slider("Obiettivo e stop (in ATR)", 0.5, 3.0, 1.0, 0.5, key=f"mult_{chiave}")
+                orizz_ver = c_b.slider("Candele di osservazione", 8, 96, 24, key=f"orz_{chiave}")
+                if st.button("Esegui la verifica", key=f"vai_{chiave}"):
+                    coppie_v = [scelta] if ambito.startswith("Solo") else list(evidenziate)
+                    risultati, saltate = [], []
+                    barra = st.progress(0.0)
+                    for k, c in enumerate(coppie_v):
+                        df_s = it.solo_chiuse(carica_storico(c, tf_ist), tf_ist)
+                        if df_s.empty or len(df_s) < 300 or dati[c]["d"].empty:
+                            saltate.append(c)
+                        else:
+                            risultati.append(vf.verifica_coppia(df_s, dati[c]["d"], "su" if rialzista else "giu",
+                                                                tf_ist, orizz_ver, mult_ver))
+                        barra.progress((k + 1) / len(coppie_v))
+                    if risultati:
+                        tab = vf.aggrega(risultati)
+                        st.session_state[chiave_ver] = {
+                            "tab": tab.drop(columns="_s").assign(Giudizio=vf.giudizio(tab)),
+                            "fasce": vf.per_fascia(risultati), "coppie": len(risultati), "saltate": saltate,
+                            "param": f"{it.ETICHETTE[tf_ist]} · obiettivo/stop {mult_ver} ATR · {orizz_ver} candele"}
+                    else:
+                        st.session_state.pop(chiave_ver, None)
+                        st.warning("Storico non disponibile per le coppie scelte.")
+                ris = st.session_state.get(chiave_ver)
+                if ris:
+                    st.write(f"**Risultati su {ris['coppie']} coppie** ({ris['param']})")
+                    st.dataframe(ris["tab"].round(2), use_container_width=True, hide_index=True)
+                    if ris["saltate"]:
+                        st.caption("Saltate per dati insufficienti: " + ", ".join(ris["saltate"]))
+                    st.caption("Successo = vittorie su (vittorie + perdite); ± è il margine di errore al 95%. "
+                               "Una differenza dal caso conta solo con almeno 30 eventi. Pochi giorni di storico e "
+                               "dati Yahoo indicativi: i risultati passati non garantiscono quelli futuri.")
+                    st.write("**Segnale avanzato (giallo o più) per fascia oraria**")
+                    st.dataframe(ris["fasce"].round(2), use_container_width=True, hide_index=True)
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
         if tassi:
