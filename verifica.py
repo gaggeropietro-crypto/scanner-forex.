@@ -4,11 +4,21 @@ succede: obiettivo = +mult x ATR a favore, stop = mult x ATR contro, entro `oriz
 Se nella stessa candela si toccano entrambi si conta la perdita (ipotesi prudente).
 Si usano solo i giorni in cui il trend giornaliero (della sera prima) e' nella direzione voluta, come
 succede nell'uso reale, e livelli giornalieri calcolati fino a ieri: nessuna informazione dal futuro."""
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pandas as pd
 
 import analisi as sc
 import intraday as it
+
+_LOCK = threading.Lock()
+_STORICO = {}        # (coppia, tf) -> (istante, DataFrame) : storico scaricato, valido TTL secondi
+_RISULTATI = {}      # (coppia, direzione, tf, mult, orizzonte) -> (istante, risultato)
+TTL = 3600
+MAX_COPPIE = 15      # coppie al massimo nella verifica automatica (oltre, le prime in ordine alfabetico)
 
 FASCE = [("Asia 00-07", 0, 7), ("Londra 07-13", 7, 13), ("Londra/NY 13-17", 13, 17),
          ("NY 17-21", 17, 21), ("Notte 21-24", 21, 24)]               # ore UTC
@@ -106,28 +116,67 @@ def aggrega(risultati):
         if nome != "casuale" and not any(nome in r["eventi"] for r in risultati):
             continue
         s = _statistiche(ev)
-        righe.append({"Segnale": etichetta, "Eventi": s["n"], "Al giorno": s["n"] / giorni if giorni else np.nan,
+        righe.append({"_k": nome, "Segnale": etichetta, "Eventi": s["n"], "Al giorno": s["n"] / giorni if giorni else np.nan,
                       "Successo %": s["succ"] * 100, "± %": s["marg"] * 100, "R medio": s["r"],
                       "Scaduti %": s["scaduti"] * 100 if s["n"] else np.nan, "_s": s})
     return pd.DataFrame(righe)
 
 
+def confronto(s, base, minimo=30):
+    """'piccolo' (meno di `minimo` casi decisi), 'meglio', 'peggio' o 'uguale' rispetto al caso (z-test, ~95%)."""
+    if not s or s["decisi"] < minimo or s["succ"] is None or np.isnan(s["succ"]):
+        return "piccolo"
+    p1, p2 = s["succ"], base["succ"]
+    se = np.sqrt(p1 * (1 - p1) / s["decisi"] + p2 * (1 - p2) / max(base["decisi"], 1))
+    z = (p1 - p2) / se if se > 0 else 0.0
+    return "meglio" if z > 1.96 else "peggio" if z < -1.96 else "uguale"
+
+
+PAROLE = {"piccolo": "campione troppo piccolo", "meglio": "migliore del caso",
+          "peggio": "peggiore del caso", "uguale": "indistinguibile dal caso"}
+EMOJI = {"piccolo": "⚪", "meglio": "✅", "peggio": "❌", "uguale": "⚠️"}
+
+
 def giudizio(tabella, minimo=30):
-    """Una frase per riga, confrontando il successo con quello casuale (z-test a due code, soglia ~95%)."""
+    """Una frase per riga, confrontando il successo con quello casuale."""
     base = tabella.iloc[0]["_s"]
     out = []
     for _, r in tabella.iterrows():
-        s = r["_s"]
         if r["Segnale"].startswith("Casuale"):
             out.append("riferimento")
-        elif s["decisi"] < minimo:
-            out.append(f"campione troppo piccolo (< {minimo} eventi): nessuna conclusione")
         else:
-            p1, p2 = s["succ"], base["succ"]
-            se = np.sqrt(p1 * (1 - p1) / s["decisi"] + p2 * (1 - p2) / max(base["decisi"], 1))
-            z = (p1 - p2) / se if se > 0 else 0.0
-            out.append("migliore del caso" if z > 1.96 else "peggiore del caso" if z < -1.96 else "indistinguibile dal caso")
+            c = confronto(r["_s"], base, minimo)
+            out.append(f"campione troppo piccolo (< {minimo} eventi): nessuna conclusione" if c == "piccolo" else PAROLE[c])
     return out
+
+
+def sintesi(tabella, risultati):
+    """Riassunto serializzabile (JSON) della verifica: serve per la riga di affidabilita' e per gli avvisi."""
+    def num(x):
+        return None if x is None or (isinstance(x, float) and np.isnan(x)) else float(x)
+    serie = {r["_k"]: {"n": int(r["_s"]["n"]), "decisi": int(r["_s"]["decisi"]),
+                       "succ": num(r["_s"]["succ"]), "marg": num(r["_s"]["marg"])} for _, r in tabella.iterrows()}
+    return {"coppie": len(risultati), "serie": serie}
+
+
+def riga_affidabilita(sint, modo, punti, minimo=30):
+    """Una riga leggibile: quanto ha funzionato storicamente il segnale al livello del semaforo attuale."""
+    if not sint or "casuale" not in sint.get("serie", {}):
+        return "📊 Storico del segnale non disponibile al momento."
+    serie = sint["serie"]; base = serie["casuale"]
+    candidati = ([(f"{modo}_3", "verde")] if punti >= 3 else []) + [(f"{modo}_2", "giallo o più")]
+    scelto = next(((serie[k], nome) for k, nome in candidati if k in serie and serie[k]["decisi"] >= minimo), None)
+    if scelto is None:
+        k, nome = candidati[-1]
+        scelto = (serie.get(k), nome)
+    s, nome = scelto
+    if not s or s["succ"] is None:
+        return f"📊 Storico: nessun segnale {nome} negli ultimi 60 giorni ({sint['coppie']} coppie)."
+    quando = nome if punti >= 2 else f"{nome} (ora nessun segnale)"
+    verdetto = confronto(s, base, minimo)
+    marg = f" (±{s['marg'] * 100:.0f})" if s["marg"] is not None else ""
+    return (f"📊 Ultimi 60 giorni, {sint['coppie']} coppie · {quando}: {s['succ'] * 100:.0f}% di successo{marg} "
+            f"su {s['decisi']} segnali, a caso {base['succ'] * 100:.0f}% → {EMOJI[verdetto]} {PAROLE[verdetto]}")
 
 
 def per_fascia(risultati, nome="avanzato_2"):
@@ -138,3 +187,51 @@ def per_fascia(risultati, nome="avanzato_2"):
         s = _statistiche(ev)
         righe.append({"Fascia (UTC)": etichetta, "Eventi": s["n"], "Successo %": s["succ"] * 100, "R medio": s["r"]})
     return pd.DataFrame(righe)
+
+
+def svuota_cache():
+    with _LOCK:
+        _STORICO.clear(); _RISULTATI.clear()
+
+
+def _storico_in_cache(coppia, tf, ora):
+    with _LOCK:
+        v = _STORICO.get((coppia, tf))
+    return v[1] if v and ora - v[0] < TTL else None
+
+
+def verifica_universo(coppie, dati, direzione, tf="15m", orizzonte=24, mult=1.0, ora=None):
+    """Verifica su piu' coppie (stessa direzione): scarica lo storico in parallelo, ricalcola solo quel che
+    manca e riusa per un'ora il resto. Ritorna {"risultati": [...], "saltate": [...]}."""
+    ora = time.time() if ora is None else ora
+    risultati, da_fare, saltate = [], [], []
+    for c in list(coppie)[:MAX_COPPIE + 1]:
+        with _LOCK:
+            r = _RISULTATI.get((c, direzione, tf, mult, orizzonte))
+        if r and ora - r[0] < TTL:
+            risultati.append(r[1])
+        else:
+            da_fare.append(c)
+    mancanti = [c for c in da_fare if _storico_in_cache(c, tf, ora) is None]
+    if mancanti:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            scaricati = list(ex.map(lambda c: (c, it.scarica_intraday(c, tf, storico=True)), mancanti))
+        for c, df in scaricati:
+            if df.empty:                                   # secondo tentativo, uno alla volta
+                df = it.scarica_intraday(c, tf, storico=True)
+            if not df.empty:
+                with _LOCK:
+                    _STORICO[(c, tf)] = (ora, df)
+    for c in da_fare:
+        df = _storico_in_cache(c, tf, ora)
+        d = dati[c]["d"] if c in dati else None
+        if df is not None:
+            df = it.solo_chiuse(df, tf)
+        if df is None or len(df) < 300 or d is None or d.empty:
+            saltate.append(c)
+            continue
+        r = verifica_coppia(df, d, direzione, tf, orizzonte, mult)
+        with _LOCK:
+            _RISULTATI[(c, direzione, tf, mult, orizzonte)] = (ora, r)
+        risultati.append(r)
+    return {"risultati": risultati, "saltate": saltate}

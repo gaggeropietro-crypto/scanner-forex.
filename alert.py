@@ -17,6 +17,7 @@ import requests
 import analisi as sc
 import intraday as it
 import macro as mc
+import verifica as vf
 
 TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
 STATO = os.environ.get("STATO_FILE") or "state.json"
@@ -42,6 +43,8 @@ if TF_SEGNALE not in it.PERIODI:
     TF_SEGNALE = "15m"
 PAUSA_SEMAFORO = float(os.environ.get("SEMAFORO_PAUSA_ORE") or 2) * 3600   # stesso colore non ripetuto prima di tanto
 AVVISI_TECNICI = (os.environ.get("AVVISI_TECNICI") or "1") != "0"
+AFFIDABILITA = (os.environ.get("AFFIDABILITA") or "1") != "0"   # riga di affidabilita' storica negli avvisi dei semafori
+ETA_AFFIDABILITA = 24 * 3600
 ETA_MAX_CODA = 3 * 3600          # un avviso non consegnato viene ritentato per al massimo 3 ore
 TENTATIVI_INVIO = 3
 INCOMPLETI_PER_AVVISO = 8        # controlli di fila con dati incompleti (circa 2 ore) prima dell'avviso tecnico
@@ -178,6 +181,39 @@ def avviso_tecnico(stato, chiave, titolo, testo, ora, ogni=24 * 3600):
     if ora - tec.get(chiave, 0) >= ogni:
         invia_o_accoda(stato, titolo, testo, tag="warning", priorita="default")
         tec[chiave] = ora
+
+
+def sintesi_affidabilita(stato, dati, direzione, coppie, ora):
+    """Sintesi della verifica storica (60 giorni) per direzione: ricalcolata al massimo una volta al giorno
+    e conservata nello stato. In caso di errore usa l'ultima disponibile, altrimenti None."""
+    if not AFFIDABILITA:
+        return None
+    cache = stato.setdefault("affidabilita", {})
+    v = cache.get(direzione)
+    if v and ora - v["ts"] < ETA_AFFIDABILITA and v.get("tf") == TF_SEGNALE:
+        return v["sint"]
+    try:
+        ris = vf.verifica_universo(sorted(coppie)[:vf.MAX_COPPIE], dati, direzione, TF_SEGNALE)
+        if not ris["risultati"]:
+            return v["sint"] if v else None
+        sint = vf.sintesi(vf.aggrega(ris["risultati"]), ris["risultati"])
+        cache[direzione] = {"ts": ora, "sint": sint, "tf": TF_SEGNALE}
+        return sint
+    except Exception as e:
+        print(f"Affidabilita' storica non calcolata ({e})")
+        return v["sint"] if v else None
+
+
+def righe_affidabilita(stato, dati, direzioni, punti, coppie_per_dir, ora):
+    """Una riga per direzione presente nel messaggio: quanto ha funzionato storicamente il segnale."""
+    righe = []
+    for d in ("su", "giu"):
+        if d in direzioni:
+            sint = sintesi_affidabilita(stato, dati, d, coppie_per_dir[d], ora)
+            if sint:
+                righe.append(vf.riga_affidabilita(sint, SEGNALE_MODO, punti).replace(
+                    "📊 ", f"📊 {NOME_DIR[d].capitalize()} · ", 1))
+    return righe
 
 
 def carica_stato():
@@ -323,12 +359,15 @@ def main():
     else:
         verdi, gialli, stato["semaforo"] = aggiorna_semafori(
             {c: (d, s["punti"]) for c, (d, s) in sigs.items()}, stato["semaforo"], set(direzioni), ora)
+        per_dir = {"su": su, "giu": giu}
         if verdi:
-            invia_o_accoda(stato, f"Semaforo verde: {len(verdi)}",
-                           "\n".join(riga_semaforo(c, *sigs[c]) for c in verdi), tag="green_circle")
+            corpo = [riga_semaforo(c, *sigs[c]) for c in verdi]
+            corpo += righe_affidabilita(stato, dati, {sigs[c][0] for c in verdi}, 3, per_dir, ora)
+            invia_o_accoda(stato, f"Semaforo verde: {len(verdi)}", "\n".join(corpo), tag="green_circle")
         if gialli:
-            invia_o_accoda(stato, f"Semaforo giallo: {len(gialli)}",
-                           "\n".join(riga_semaforo(c, *sigs[c]) for c in gialli),
+            corpo = [riga_semaforo(c, *sigs[c]) for c in gialli]
+            corpo += righe_affidabilita(stato, dati, {sigs[c][0] for c in gialli}, 2, per_dir, ora)
+            invia_o_accoda(stato, f"Semaforo giallo: {len(gialli)}", "\n".join(corpo),
                            tag="yellow_circle", priorita="default")
 
     print(f"Dati: {validi}/{len(dati)} | filtro macro: {'attivo' if macro else 'spento'} | "
