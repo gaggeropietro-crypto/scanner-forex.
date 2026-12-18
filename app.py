@@ -1,3 +1,4 @@
+import json
 import time
 
 import altair as alt
@@ -253,9 +254,24 @@ def _sposta(chiave, passo, opzioni):
     st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
 
 
-def url_investing(coppia):
-    """Pagina della coppia su Investing.com (formato currencies/eur-usd)."""
-    return f"https://www.investing.com/currencies/{coppia[:3].lower()}-{coppia[3:].lower()}"
+def html_tradingview(coppia, altezza=520):
+    """Grafico avanzato di TradingView (widget gratuito) per la coppia, da incorporare nell'app.
+    Fonte dei simboli FX_IDC: copre anche le coppie meno comuni. Gli indicatori si aggiungono dal pulsante
+    'Indicatori' del grafico."""
+    config = {"autosize": True, "symbol": f"FX_IDC:{coppia}", "interval": "60", "timezone": "Europe/Rome",
+              "theme": "light", "style": "1", "locale": "it", "allow_symbol_change": True,
+              "withdateranges": True, "hide_side_toolbar": False, "save_image": False,
+              "studies": ["MACD@tv-basicstudies"], "support_host": "https://www.tradingview.com"}
+    pagina = f"https://www.tradingview.com/symbols/{coppia}/?exchange=FX_IDC"
+    return f"""<style>html,body{{margin:0;padding:0;height:100%;overflow:hidden}}</style>
+<div class="tradingview-widget-container" style="height:{altezza}px;width:100%">
+  <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%"></div>
+  <div class="tradingview-widget-copyright" style="font:12px sans-serif;text-align:center;height:24px;line-height:24px">
+    <a href="{pagina}" rel="noopener nofollow" target="_blank">{coppia} su TradingView</a></div>
+  <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+  {json.dumps(config)}
+  </script>
+</div>"""
 
 
 def livelli_visibili(v, n_h):
@@ -302,6 +318,7 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                     format_func=lambda m: it.MODI[m])
         mult_ver = st.slider("Verifica storica: obiettivo e stop (in ATR)", 0.5, 3.0, 1.0, 0.5, key=f"mult_{chiave}")
         orizz_ver = st.slider("Verifica storica: candele di osservazione", 8, 96, 24, key=f"orz_{chiave}")
+        altezza_tv = st.slider("Altezza del grafico TradingView (px)", 300, 800, 520, 20, key=f"tvh_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
@@ -355,7 +372,11 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         r1, r2 = st.columns([3, 2])
         if mostra_ist:
             r1.caption(it.riassunto(ist, tf_ist, rialzista))
-        r2.link_button("Investing.com ↗", url_investing(scelta), use_container_width=True)
+        chiave_tv = f"tv_{chiave}"
+        tv_aperto = bool(st.session_state.get(chiave_tv, False))
+        if r2.button("✕ Chiudi" if tv_aperto else "📈 TradingView", key=f"tvb_{chiave}", use_container_width=True):
+            tv_aperto = not tv_aperto
+            st.session_state[chiave_tv] = tv_aperto
         if mostra_ist and ist is not None:
             st.caption(vf.riga_affidabilita(sint, modo_segnale, ist["punti"]))
         if tassi:
@@ -365,6 +386,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         elif errore_tassi:
             st.caption("🏦 Tassi delle banche centrali non disponibili al momento.")
     with c_graf:
+        if tv_aperto:
+            try:
+                st.components.v1.html(html_tradingview(scelta, altezza_tv), height=altezza_tv + 4)
+            except Exception:
+                st.link_button("Apri il grafico su TradingView ↗",
+                               f"https://www.tradingview.com/symbols/{scelta}/?exchange=FX_IDC")
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
                    if sma_d is not None else None)
