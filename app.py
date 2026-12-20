@@ -1,4 +1,3 @@
-import json
 import time
 
 import altair as alt
@@ -6,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 import analisi as sc
+import filtri as fl
 import intraday as it
 import livelli as lv
 import macro as mc
@@ -254,24 +254,10 @@ def _sposta(chiave, passo, opzioni):
     st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
 
 
-def html_tradingview(coppia, altezza=520):
-    """Grafico avanzato di TradingView (widget gratuito) per la coppia, da incorporare nell'app.
-    Fonte dei simboli FX_IDC: copre anche le coppie meno comuni. Gli indicatori si aggiungono dal pulsante
-    'Indicatori' del grafico."""
-    config = {"autosize": True, "symbol": f"FX_IDC:{coppia}", "interval": "60", "timezone": "Europe/Rome",
-              "theme": "light", "style": "1", "locale": "it", "allow_symbol_change": True,
-              "withdateranges": True, "hide_side_toolbar": False, "save_image": False,
-              "studies": ["MACD@tv-basicstudies"], "support_host": "https://www.tradingview.com"}
-    pagina = f"https://www.tradingview.com/symbols/{coppia}/?exchange=FX_IDC"
-    return f"""<style>html,body{{margin:0;padding:0;height:100%;overflow:hidden}}</style>
-<div class="tradingview-widget-container" style="height:{altezza}px;width:100%">
-  <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%"></div>
-  <div class="tradingview-widget-copyright" style="font:12px sans-serif;text-align:center;height:24px;line-height:24px">
-    <a href="{pagina}" rel="noopener nofollow" target="_blank">{coppia} su TradingView</a></div>
-  <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-  {json.dumps(config)}
-  </script>
-</div>"""
+def url_tradingview(coppia):
+    """Grafico orario della coppia su TradingView. Sull'iPhone il link si apre nell'app TradingView se iOS la
+    associa ai link di tradingview.com, altrimenti nel browser (non verificabile da qui)."""
+    return f"https://www.tradingview.com/chart/?symbol=FX_IDC%3A{coppia}&interval=60"
 
 
 def livelli_visibili(v, n_h):
@@ -318,7 +304,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                     format_func=lambda m: it.MODI[m])
         mult_ver = st.slider("Verifica storica: obiettivo e stop (in ATR)", 0.5, 3.0, 1.0, 0.5, key=f"mult_{chiave}")
         orizz_ver = st.slider("Verifica storica: candele di osservazione", 8, 96, 24, key=f"orz_{chiave}")
-        altezza_tv = st.slider("Altezza del grafico TradingView (px)", 300, 800, 520, 20, key=f"tvh_{chiave}")
+        filtro_prezzo = st.checkbox("Filtro sul prezzo: mostra solo le rialziste vicine ai minimi e le ribassiste vicine "
+                                    "ai massimi degli ultimi 3 giorni", value=True, key=f"fp_{chiave}")
+        modo_prezzo = st.selectbox("Misura del filtro sul prezzo", list(fl.MODI), key=f"mp_{chiave}",
+                                   format_func=lambda m: fl.MODI[m])
+        soglia_prezzo = st.slider("Soglia del filtro sul prezzo (%): con 'range' = quota del range (20 = 20% più basso/alto)",
+                                  0.1, 50.0, 20.0, 0.1, key=f"sp_{chiave}")
 
     opzioni = list(evidenziate)
     if altre:
@@ -332,11 +323,35 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         visibili = [c for c in opzioni if (livelli_visibili(dati[c], n_h) or 0) >= min_sma]
         nascoste = [c for c in opzioni if c not in visibili]
         opzioni = visibili
+    direzione_f = "su" if rialzista else "giu"
+    valori_prezzo = {c: fl.misura(dati[c]["h"], modo_prezzo) for c in opzioni}
+    nascoste_prezzo = []
+    if filtro_prezzo:
+        nascoste_prezzo = [c for c in opzioni if not fl.passa(valori_prezzo[c], direzione_f, soglia_prezzo, modo_prezzo)]
+        opzioni = [c for c in opzioni if c not in nascoste_prezzo]
+        # prima le evidenziate (⭐), e in ciascun gruppo la coppia piu' vicina al minimo/massimo dei 3 giorni
+        opzioni.sort(key=lambda c: (c not in evidenziate,
+                                    fl.scarto(valori_prezzo[c], direzione_f, soglia_prezzo, modo_prezzo)))
+        with c_det:
+            st.write(f"**Filtro sul prezzo** · richiesto: {fl.testo_requisito(direzione_f, soglia_prezzo, modo_prezzo)} "
+                     f"· mostrate {len(valori_prezzo) - len(nascoste_prezzo)} su {len(valori_prezzo)}")
+            if valori_prezzo:
+                st.dataframe(pd.DataFrame([{"Coppia": c, "Prezzo rispetto agli ultimi 3 giorni": fl.testo_valore(v, modo_prezzo),
+                                            "Mostrata": "✅" if c not in nascoste_prezzo else "—"}
+                                           for c, v in sorted(valori_prezzo.items(), key=lambda x: (x[1] is None, x[1]))]),
+                             use_container_width=True, hide_index=True)
     if not opzioni:
         with c_sel:
-            st.info(f"Nessuna coppia {nome} da mostrare in questo momento"
-                    + (f" ({len(nascoste)} nascoste: medie giornaliere fuori scala)" if nascoste else "")
-                    + ". Apri \"Dettagli e impostazioni\" per cambiare i criteri.")
+            testo = f"Nessuna coppia {nome} da mostrare in questo momento."
+            if filtro_prezzo and nascoste_prezzo:
+                testo += (f" Filtro sul prezzo ({fl.testo_requisito(direzione_f, soglia_prezzo, modo_prezzo)}): "
+                          f"{len(nascoste_prezzo)} coppie nascoste.")
+                vicina = fl.piu_vicina(valori_prezzo, direzione_f, soglia_prezzo, modo_prezzo)
+                if vicina:
+                    testo += f" La più vicina è {vicina[0]} ({fl.testo_valore(vicina[1], modo_prezzo)})."
+            if nascoste:
+                testo += f" {len(nascoste)} nascoste per medie giornaliere fuori scala."
+            st.info(testo + " Puoi cambiare soglia e criteri in \"Dettagli e impostazioni\".")
         return
 
     k = f"sel_{chiave}"
@@ -372,11 +387,7 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         r1, r2 = st.columns([3, 2])
         if mostra_ist:
             r1.caption(it.riassunto(ist, tf_ist, rialzista))
-        chiave_tv = f"tv_{chiave}"
-        tv_aperto = bool(st.session_state.get(chiave_tv, False))
-        if r2.button("✕ Chiudi" if tv_aperto else "📈 TradingView", key=f"tvb_{chiave}", use_container_width=True):
-            tv_aperto = not tv_aperto
-            st.session_state[chiave_tv] = tv_aperto
+        r2.link_button("📈 TradingView ↗", url_tradingview(scelta), use_container_width=True)
         if mostra_ist and ist is not None:
             st.caption(vf.riga_affidabilita(sint, modo_segnale, ist["punti"]))
         if tassi:
@@ -386,12 +397,6 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         elif errore_tassi:
             st.caption("🏦 Tassi delle banche centrali non disponibili al momento.")
     with c_graf:
-        if tv_aperto:
-            try:
-                st.components.v1.html(html_tradingview(scelta, altezza_tv), height=altezza_tv + 4)
-            except Exception:
-                st.link_button("Apri il grafico su TradingView ↗",
-                               f"https://www.tradingview.com/symbols/{scelta}/?exchange=FX_IDC")
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
                    if sma_d is not None else None)

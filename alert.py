@@ -15,6 +15,7 @@ from time import sleep as dormi
 import requests
 
 import analisi as sc
+import filtri as fl
 import intraday as it
 import macro as mc
 import verifica as vf
@@ -43,6 +44,11 @@ if TF_SEGNALE not in it.PERIODI:
     TF_SEGNALE = "15m"
 PAUSA_SEMAFORO = float(os.environ.get("SEMAFORO_PAUSA_ORE") or 2) * 3600   # stesso colore non ripetuto prima di tanto
 AVVISI_TECNICI = (os.environ.get("AVVISI_TECNICI") or "1") != "0"
+FILTRO_PREZZO = (os.environ.get("PREZZO_FILTRO") or "1") != "0"   # filtro sul prezzo a 3 giorni, come nell'app
+SOGLIA_PREZZO = float(os.environ.get("PREZZO_SOGLIA") or 20)
+MODO_PREZZO = os.environ.get("PREZZO_MODO") or "range"
+if MODO_PREZZO not in fl.MODI:
+    MODO_PREZZO = "range"
 AFFIDABILITA = (os.environ.get("AFFIDABILITA") or "1") != "0"   # riga di affidabilita' storica negli avvisi dei semafori
 ETA_AFFIDABILITA = 24 * 3600
 ETA_MAX_CODA = 3 * 3600          # un avviso non consegnato viene ritentato per al massimo 3 ore
@@ -242,6 +248,8 @@ def rapporto(validi, totale, su, giu, sigs, macro, stato, ora):
         righe.append(f"Filtro macro: attivo (severita' {SEVERITA_MACRO})" if macro else "Filtro macro: NON disponibile")
     if stato.get("ultimo_ts"):
         righe.append(f"Controllo precedente: {(ora - stato['ultimo_ts']) / 60:.0f} minuti fa")
+    righe.append("Filtro prezzo 3 giorni: " + (f"attivo (soglia {SOGLIA_PREZZO:g}%, {fl.MODI[MODO_PREZZO].lower()})"
+                                                if FILTRO_PREZZO else "spento"))
     righe.append(f"Avvisi in coda: {len(stato.get('coda', []))}")
     return "\n".join(righe)
 
@@ -310,7 +318,11 @@ def main():
         vd, _ = mc.filtra(vd, "ribassista", macro, SEVERITA_MACRO)
 
     liste = liste_per_coppia(pb, rb, lu, co, vu, vd)
-    su, giu = set(liste["su"]), set(liste["giu"])
+    su_scan, giu_scan = set(liste["su"]), set(liste["giu"])      # coppie evidenziate dalle analisi
+    su, giu = set(su_scan), set(giu_scan)
+    if FILTRO_PREZZO:                                            # solo quelle il cui grafico l'app mostra
+        su = {c for c in su if fl.passa(fl.misura(dati[c]["h"], MODO_PREZZO), "su", SOGLIA_PREZZO, MODO_PREZZO)}
+        giu = {c for c in giu if fl.passa(fl.misura(dati[c]["h"], MODO_PREZZO), "giu", SOGLIA_PREZZO, MODO_PREZZO)}
 
     # semaforo a breve termine delle coppie nei grafici
     direzioni = {c: "su" for c in su}
@@ -331,7 +343,8 @@ def main():
         print("Riepilogo inviato.")
         return
 
-    firma = f"macro={SEVERITA_MACRO}"     # cambia solo se cambia l'impostazione, non se i dati macro mancano
+    # cambia solo se cambia l'impostazione (non se i dati macro mancano): in quel caso si riparte senza avvisi
+    firma = f"macro={SEVERITA_MACRO};prezzo={SOGLIA_PREZZO:g}:{MODO_PREZZO}" if FILTRO_PREZZO else f"macro={SEVERITA_MACRO};prezzo=0"
     prec = stato.get("grafici")
     baseline = prec is None or stato.get("firma") != firma
     nuove, rimosse = [], []
@@ -359,7 +372,7 @@ def main():
     else:
         verdi, gialli, stato["semaforo"] = aggiorna_semafori(
             {c: (d, s["punti"]) for c, (d, s) in sigs.items()}, stato["semaforo"], set(direzioni), ora)
-        per_dir = {"su": su, "giu": giu}
+        per_dir = {"su": su_scan, "giu": giu_scan}      # il campione storico usa tutte le coppie evidenziate
         if verdi:
             corpo = [riga_semaforo(c, *sigs[c]) for c in verdi]
             corpo += righe_affidabilita(stato, dati, {sigs[c][0] for c in verdi}, 3, per_dir, ora)
