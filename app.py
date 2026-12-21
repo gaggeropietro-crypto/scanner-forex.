@@ -260,6 +260,16 @@ def url_tradingview(coppia):
     return f"https://www.tradingview.com/chart/?symbol=FX_IDC%3A{coppia}&interval=60"
 
 
+def varianti_tradingview(coppia):
+    """Collegamenti da provare per aprire la coppia direttamente nell'app TradingView dell'iPhone.
+    Nessuno e' documentato da TradingView: servono a scoprire quale funziona sul tuo telefono."""
+    sim = f"FX_IDC%3A{coppia}"
+    return [("1 · Link web del grafico (come il pulsante)", f"https://www.tradingview.com/chart/?symbol={sim}&interval=60"),
+            ("2 · Link web senza «www»", f"https://tradingview.com/chart/?symbol={sim}&interval=60"),
+            ("3 · Pagina del simbolo", f"https://www.tradingview.com/symbols/{coppia}/?exchange=FX_IDC"),
+            ("4 · Schema dell'app (tradingview://), tentativo", f"tradingview://chart?symbol={sim}&interval=60")]
+
+
 def livelli_visibili(v, n_h):
     """Quante delle 3 SMA giornaliere cadono nel campo dei prezzi del grafico orario (stessa scala
     del grafico con 'solo prezzi'). None se i dati non bastano."""
@@ -447,6 +457,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                     st.dataframe(vf.per_fascia(ris_ver["risultati"]).round(2), use_container_width=True, hide_index=True)
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
+        st.write("**🧪 Prova l'apertura diretta nell'app TradingView (sperimentale)**")
+        st.caption("Tocca i collegamenti uno alla volta da Safari (non dall'icona sulla schermata Home) e guarda se si apre "
+                   "l'app. Dimmi qual è il primo che funziona. Suggerimento: tenendo premuto un link web, se iOS mostra "
+                   "«Apri in TradingView», il link è riconosciuto dall'app.")
+        for etichetta_t, url_t in varianti_tradingview(scelta):
+            st.link_button(etichetta_t, url_t)
         if tassi:
             st.caption("Tassi di riferimento delle banche centrali (fonte BIS, aggiornamento settimanale). "
                        "Il differenziale è la differenza tra il tasso della valuta base e quello della quotata: "
