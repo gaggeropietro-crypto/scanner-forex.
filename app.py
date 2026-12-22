@@ -406,6 +406,12 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                 st.caption(riga_t)
         elif errore_tassi:
             st.caption("🏦 Tassi delle banche centrali non disponibili al momento.")
+        with st.expander("🧪 Prova ad aprire la coppia nell'app TradingView"):
+            st.caption("Tocca i collegamenti uno alla volta da Safari (non dall'icona sulla schermata Home) e guarda se si "
+                       "apre l'app. Dimmi qual è il primo che funziona. Suggerimento: tenendo premuto un link web, se iOS "
+                       "mostra «Apri in TradingView», il link è riconosciuto dall'app.")
+            for etichetta_t, url_t in varianti_tradingview(scelta):
+                st.link_button(etichetta_t, url_t)
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
@@ -457,12 +463,6 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                     st.dataframe(vf.per_fascia(ris_ver["risultati"]).round(2), use_container_width=True, hide_index=True)
     with c_det:
         st.dataframe(riepilogo(v), use_container_width=True, hide_index=True)
-        st.write("**🧪 Prova l'apertura diretta nell'app TradingView (sperimentale)**")
-        st.caption("Tocca i collegamenti uno alla volta da Safari (non dall'icona sulla schermata Home) e guarda se si apre "
-                   "l'app. Dimmi qual è il primo che funziona. Suggerimento: tenendo premuto un link web, se iOS mostra "
-                   "«Apri in TradingView», il link è riconosciuto dall'app.")
-        for etichetta_t, url_t in varianti_tradingview(scelta):
-            st.link_button(etichetta_t, url_t)
         if tassi:
             st.caption("Tassi di riferimento delle banche centrali (fonte BIS, aggiornamento settimanale). "
                        "Il differenziale è la differenza tra il tasso della valuta base e quello della quotata: "
