@@ -254,20 +254,13 @@ def _sposta(chiave, passo, opzioni):
     st.session_state[k] = opzioni[(pos + passo) % len(opzioni)]
 
 
-def url_tradingview(coppia):
-    """Grafico orario della coppia su TradingView. Sull'iPhone il link si apre nell'app TradingView se iOS la
-    associa ai link di tradingview.com, altrimenti nel browser (non verificabile da qui)."""
-    return f"https://www.tradingview.com/chart/?symbol=FX_IDC%3A{coppia}&interval=60"
-
-
-def varianti_tradingview(coppia):
-    """Collegamenti da provare per aprire la coppia direttamente nell'app TradingView dell'iPhone.
-    Nessuno e' documentato da TradingView: servono a scoprire quale funziona sul tuo telefono."""
-    sim = f"FX_IDC%3A{coppia}"
-    return [("1 · Link web del grafico (come il pulsante)", f"https://www.tradingview.com/chart/?symbol={sim}&interval=60"),
-            ("2 · Link web senza «www»", f"https://tradingview.com/chart/?symbol={sim}&interval=60"),
-            ("3 · Pagina del simbolo", f"https://www.tradingview.com/symbols/{coppia}/?exchange=FX_IDC"),
-            ("4 · Schema dell'app (tradingview://), tentativo", f"tradingview://chart?symbol={sim}&interval=60")]
+def url_tradingview(coppia, modo="app"):
+    """TradingView sulla coppia, grafico a 1 ora. 'app': schema dell'app per iPhone (tradingview://, verificato
+    sul telefono dell'utente: apre direttamente l'app); 'web': pagina del sito, per computer o senza app."""
+    simbolo = f"FX_IDC%3A{coppia}"
+    if modo == "web":
+        return f"https://www.tradingview.com/chart/?symbol={simbolo}&interval=60"
+    return f"tradingview://chart?symbol={simbolo}&interval=60"
 
 
 def livelli_visibili(v, n_h):
@@ -320,6 +313,8 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                                    format_func=lambda m: fl.MODI[m])
         soglia_prezzo = st.slider("Soglia del filtro sul prezzo (%): con 'range' = quota del range (20 = 20% più basso/alto)",
                                   0.1, 50.0, 20.0, 0.1, key=f"sp_{chiave}")
+        modo_tv = st.selectbox("Il pulsante TradingView apre", ["app", "web"], key=f"tvm_{chiave}",
+                               format_func=lambda m: "L'app TradingView (iPhone)" if m == "app" else "Il sito web di TradingView")
 
     opzioni = list(evidenziate)
     if altre:
@@ -397,7 +392,7 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
         r1, r2 = st.columns([3, 2])
         if mostra_ist:
             r1.caption(it.riassunto(ist, tf_ist, rialzista))
-        r2.link_button("📈 TradingView ↗", url_tradingview(scelta), use_container_width=True)
+        r2.link_button("📈 TradingView ↗", url_tradingview(scelta, modo_tv), use_container_width=True)
         if mostra_ist and ist is not None:
             st.caption(vf.riga_affidabilita(sint, modo_segnale, ist["punti"]))
         if tassi:
@@ -406,12 +401,6 @@ def scheda_grafici(chiave, rialzista, evidenziate, sfondo):
                 st.caption(riga_t)
         elif errore_tassi:
             st.caption("🏦 Tassi delle banche centrali non disponibili al momento.")
-        with st.expander("🧪 Prova ad aprire la coppia nell'app TradingView"):
-            st.caption("Tocca i collegamenti uno alla volta da Safari (non dall'icona sulla schermata Home) e guarda se si "
-                       "apre l'app. Dimmi qual è il primo che funziona. Suggerimento: tenendo premuto un link web, se iOS "
-                       "mostra «Apri in TradingView», il link è riconosciuto dall'app.")
-            for etichetta_t, url_t in varianti_tradingview(scelta):
-                st.link_button(etichetta_t, url_t)
     with c_graf:
         sma_d = sc.stato_sma(v["d"]["Close"]) if not v["d"].empty else None
         livelli = ({"SMA50": sma_d[1], "SMA100": sma_d[2], "SMA200": sma_d[3]}
